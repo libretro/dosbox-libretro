@@ -20,6 +20,11 @@ enum class ThreadSwitchReason
  */
 auto switchThread(ThreadSwitchReason reason = ThreadSwitchReason::None) -> ThreadSwitchReason;
 
+/* Called first on the emulation thread: switchThread() and useSpinlockThreadSync() tell the two
+ * threads apart by it.
+ */
+void markEmuThread();
+
 /* Change current thread synchronization mode. If true, use a spinlock. If false, use condition
  * variables. Can be called from either the main thread or the emulation thread.
  */
