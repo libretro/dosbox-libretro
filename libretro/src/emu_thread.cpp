@@ -7,7 +7,11 @@
 #include <mutex>
 #include <thread>
 
-static const auto main_thread_id = std::this_thread::get_id();
+// The emulation thread marks itself; every other thread is the frontend's. A
+// thread id taken when the library is loaded is not the thread retro_run()
+// comes on in every frontend (Kodi runs the game loop on a thread of its own,
+// issue #155), and the two threads then both waited.
+static thread_local bool is_emu_thread = false;
 static bool use_spinlock = false;
 
 // For CV-based waiting.
@@ -113,12 +117,17 @@ static void switchToMainThread()
     }
 }
 
+void markEmuThread()
+{
+    is_emu_thread = true;
+}
+
 auto switchThread(const ThreadSwitchReason reason) -> ThreadSwitchReason
 {
     static ThreadSwitchReason switch_reason = ThreadSwitchReason::None;
 
     switch_reason = reason;
-    if (std::this_thread::get_id() == main_thread_id) {
+    if (!is_emu_thread) {
         switchToEmuThread();
     } else {
         switchToMainThread();
@@ -134,7 +143,7 @@ void useSpinlockThreadSync(const bool use_spinlock_)
 
     ::use_spinlock = use_spinlock_;
 
-    if (std::this_thread::get_id() == main_thread_id) {
+    if (!is_emu_thread) {
         if (use_spinlock_) {
             std::unique_lock emu_lock(emu_mutex);
             emu_keep_waiting = false;

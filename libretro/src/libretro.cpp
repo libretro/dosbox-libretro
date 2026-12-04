@@ -1436,6 +1436,7 @@ static void MOUNTZIP_ProgramStart(Program** make)
 
 static void start_dosbox(const std::string cmd_line)
 {
+    markEmuThread();
     // ZIP content is not a path the shell can run: mount it and change to it.
     const char* const zip_argv[] = {"dosbox", "-c", "MOUNTZIP", "-c", "C:", "-c", "Z:\\ZIPRUN.BAT"};
     const char* const argv[2] = {"dosbox", cmd_line.c_str()};
