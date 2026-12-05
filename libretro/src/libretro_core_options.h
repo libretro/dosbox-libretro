@@ -4,7 +4,10 @@
 
 namespace retro {
 class CoreOptions;
-extern CoreOptions core_options;
+extern CoreOptions& core_options;
+
+// Builds core_options where it isn't built at load time (Switch 2)
+void init_core_options();
 } // namespace retro
 
 class Value;

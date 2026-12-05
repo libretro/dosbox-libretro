@@ -1,4 +1,8 @@
 // This is copyrighted software. More information is at the end of this file.
+#ifdef __SWITCH2__
+#include <pthread.h>
+#endif
+#include <new>
 #include "libretro_core_options.h"
 #include "CoreOptions.h"
 #include "control.h"
@@ -399,7 +403,12 @@ static const std::initializer_list<retro::CoreOptionValue> retro_keyboard_ids {
 
 namespace retro {
 
-CoreOptions core_options {
+// The initializer below takes about 160 KB of stack for its temporaries. A
+// Switch 2 frontend loads the core a second time from a thread with a smaller
+// stack than that, so there it is built on a thread of its own.
+static CoreOptions* make_core_options(void* where)
+{
+    return new (where) CoreOptions {
     "dosbox_core_",
 
     CoreOptionCategory {
@@ -2652,7 +2661,47 @@ CoreOptions core_options {
             "warnings",
         },
     },
-};
+    };
+}
+
+#ifdef __SWITCH2__
+// Not at load time either: libounce runs static initialisers where a new
+// thread can't be started. retro_set_environment, the first call that needs
+// the options, builds them.
+alignas(CoreOptions) static unsigned char core_options_storage[sizeof(CoreOptions)];
+CoreOptions& core_options = *reinterpret_cast<CoreOptions*>(core_options_storage);
+
+static void* make_core_options_thread(void*)
+{
+    make_core_options(core_options_storage);
+    return nullptr;
+}
+
+void init_core_options()
+{
+    static bool built = false;
+    if (built) {
+        return;
+    }
+    built = true;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 1024 * 1024);
+    pthread_t thread;
+    if (pthread_create(&thread, &attr, make_core_options_thread, nullptr) == 0) {
+        pthread_join(thread, nullptr);
+    } else {
+        make_core_options(core_options_storage);
+    }
+    pthread_attr_destroy(&attr);
+}
+#else
+CoreOptions& core_options = *make_core_options(::operator new(sizeof(CoreOptions)));
+
+void init_core_options()
+{
+}
+#endif
 
 // clang-format on
 

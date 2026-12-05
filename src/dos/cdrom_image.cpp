@@ -460,7 +460,11 @@ bool CDROM_Interface_Image::CanReadPVD(TrackFile *file, int sectorSize, bool mod
 			(pvd[8] == 1 && !strncmp((char*)(&pvd[9]), "CDROM", 5) && pvd[14] == 1));
 }
 
-#if defined(WIN32)
+#if defined(__SWITCH2__)
+// libounce declares dirname in libgen.h but has none
+#define dirname dosbox_dirname
+#endif
+#if defined(WIN32) || defined(__SWITCH2__)
 static string dirname(char * file) {
 	char * sep = strrchr(file, '\\');
 	if (sep == NULL)
