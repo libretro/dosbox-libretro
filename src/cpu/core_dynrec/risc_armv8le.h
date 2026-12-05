@@ -842,7 +842,7 @@ static void INLINE gen_fill_branch(const Bit8u* data) {
 	if (len>=0x00100000) LOG_MSG("Big jump %d",len);
 #endif
 	Bit32u offset = (Bit32u)(cache.pos-data) << 3;
-	cache_addw(((Bit16u)offset&~0x1f)|(data[0]&0x1f),data);
+	cache_addw(((Bit16u)offset&~0x1f)|(CACHE_RW(data)[0]&0x1f),data);
 	cache_addb((Bit8u)(offset>>16),data+2);
 }
 
@@ -872,7 +872,7 @@ static const Bit8u* gen_create_branch_long_leqzero(HostReg reg) {
 static void INLINE gen_fill_branch_long(const Bit8u* data) {
 	// optimize for shorter branches ?
 	Bit32u offset = (Bit32u)(cache.pos-data) >> 2;
-	cache_addd(((data[3]<<24)&~0x03ffffff)|(offset&0x03ffffff),data);
+	cache_addd(((CACHE_RW(data)[3]<<24)&~0x03ffffff)|(offset&0x03ffffff),data);
 }
 
 static void gen_run_code(void) {
@@ -1171,7 +1171,9 @@ static void cache_flush(const char* start, const char* end)
 #endif
 
 static void cache_block_closing(const Bit8u* block_start,Bitu block_size) {
-#ifdef __LIBRETRO__
+#if defined(__SWITCH2__)
+	cache_publish(block_start,block_size);
+#elif defined(__LIBRETRO__)
 	//flush cache
 	cache_flush((char *)block_start, (char *)(block_start+block_size));
 #else

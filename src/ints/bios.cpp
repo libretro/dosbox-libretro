@@ -42,7 +42,7 @@
 #include <sys/timeb.h>
 #endif
 
-#if defined(ANDROID)
+#if defined(ANDROID) || defined(__SWITCH2__)
 
 struct FAKEtimeb
 {

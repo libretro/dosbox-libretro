@@ -136,7 +136,37 @@ ifeq ($(ARM_HARDFLOAT), 1)
 endif
 
 # flags
-ifeq ($(platform), osx)
+ifeq ($(platform), libounce)
+	# Nintendo Switch 2 (libounce): a shared object, made into an NRO by
+	# elf2nro. SDL 1.2 (threads, timers) comes from deps/embedded_sdl as on
+	# Android; the dynrec writes its code through libounce's Jit
+	# (src/cpu/dyn_cache_switch2.h); no BASSMIDI (dlopen), FluidSynth or
+	# SDL_sound codecs yet.
+	include $(DEVKITPRO)/libounce/switch2_cpu.mk
+	CC = $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-gcc
+	CXX = $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-g++
+	AR = $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-ar
+	TARGET := $(TARGET_NAME)_libretro_$(platform).elf
+	fpic := $(SWITCH2_CPU) -mtp=soft -fPIC -ftls-model=initial-exec
+	COMMONFLAGS += -D__SWITCH__ -D__SWITCH2__ -DUNIX_PORTABLE -I$(DEVKITPRO)/libounce/include
+	# SDL 1.2 takes these from the C library and sleeps with nanosleep
+	COMMONFLAGS += -DHAVE_STDLIB_H -DHAVE_STRING_H -DHAVE_MALLOC -DHAVE_CALLOC -DHAVE_REALLOC -DHAVE_FREE -DHAVE_MEMSET -DHAVE_STRLCPY -DSDL_TIMER_UNIX -DHAVE_NANOSLEEP
+	# switch2vars.sh with OUNCE_SHARED=1 (the buildbot) has the specs in
+	# LDFLAGS already; given twice, the linker script is an error
+	SWITCH2_SPECS := $(if $(findstring switch_shared.specs,$(LDFLAGS)),,-specs=$(DEVKITPRO)/libounce/switch_shared.specs)
+	LDFLAGS += -shared $(SWITCH2_SPECS)
+	LDFLAGS += -Wl,-soname,$(TARGET_NAME)_libretro_$(platform).nro -Wl,-Bsymbolic -Wl,--version-script=link.T
+	# RetroArch loads the core, unloads it and loads it again: kept loaded,
+	# the second dlopen gets the same copy, initialised once
+	LDFLAGS += -Wl,-z,nodelete
+	EXTRA_CMAKE_FLAGS += -DCMAKE_TOOLCHAIN_FILE=$(DEVKITPRO)/libounce/cmake/Switch2.cmake
+	WITH_DYNAREC := arm64
+	WITH_BASSMIDI := 0
+	WITH_FLUIDSYNTH := 0
+	WITH_SDL_SOUND_WRAPPER := 0
+	BUNDLED_AUDIO_CODECS := 0
+	WITH_ALSA_MIDI := 0
+else ifeq ($(platform), osx)
 	COMMONFLAGS += -DC_HAVE_MPROTECT
 	TARGET := $(TARGET_NAME)_libretro.dylib
 	LDFLAGS += -dynamiclib `$(PKGCONFIG) $(PKG_CONFIG_FLAGS) --libs SDL_net`
@@ -196,7 +226,9 @@ else
 	AUTOCONF_DEBUG_FLAG = no
 endif
 
-ifeq ($(WITH_FAKE_SDL), 1)
+ifeq ($(platform), libounce)
+	COMMONFLAGS += -Ideps/embedded_sdl/include -Ideps/embedded_sdl/include/SDL
+else ifeq ($(WITH_FAKE_SDL), 1)
 	COMMONFLAGS += -DWITH_FAKE_SDL -Isrc/fakesdl/SDL
 else
 	WITH_SDL_SOUND_WRAPPER ?= 1
@@ -257,6 +289,20 @@ endif
 
 include Makefile.common
 
+ifeq ($(platform), libounce)
+	SOURCES_C += \
+		$(LIBRETRO_SDL_DIR)/SDL/src/thread/pthread/SDL_syscond.c \
+		$(LIBRETRO_SDL_DIR)/SDL/src/thread/pthread/SDL_sysmutex.c \
+		$(LIBRETRO_SDL_DIR)/SDL/src/thread/pthread/SDL_syssem.c \
+		$(LIBRETRO_SDL_DIR)/SDL/src/thread/pthread/SDL_systhread.c \
+		$(LIBRETRO_SDL_DIR)/SDL/src/thread/SDL_thread.c \
+		$(LIBRETRO_SDL_DIR)/SDL/src/timer/unix/SDL_systimer.c \
+		$(LIBRETRO_SDL_DIR)/SDL/src/timer/SDL_timer.c \
+		$(LIBRETRO_SDL_DIR)/SDL/src/cdrom/dummy/SDL_syscdrom.c \
+		$(LIBRETRO_SDL_DIR)/SDL/src/cdrom/SDL_cdrom.c \
+		$(LIBRETRO_SDL_DIR)/SDL/src/SDL_error.c
+endif
+
 OBJECTS = $(SOURCES_CXX:.cpp=.o) $(SOURCES_C:.c=.o)
 OBJECT_DEPS = $(OBJECTS:.o=.d)
 INCFLAGS += -Ideps/fmt/include
@@ -315,6 +361,12 @@ ifeq ($(STATIC_LINKING), 1)
 	$(AR) rcs $@ $(OBJECTS)
 else
 	$(CXX) -o $@ $(OBJECTS) $(LDFLAGS)
+endif
+
+ifeq ($(platform), libounce)
+all: $(TARGET_NAME)_libretro_$(platform).nro
+$(TARGET_NAME)_libretro_$(platform).nro: $(TARGET)
+	$(DEVKITPRO)/tools/bin/elf2nro $< $@
 endif
 
 -include $(OBJECT_DEPS)

@@ -1436,6 +1436,7 @@ static void MOUNTZIP_ProgramStart(Program** make)
 
 static void start_dosbox(const std::string cmd_line)
 {
+    markEmuThread();
     // ZIP content is not a path the shell can run: mount it and change to it.
     const char* const zip_argv[] = {"dosbox", "-c", "MOUNTZIP", "-c", "C:", "-c", "Z:\\ZIPRUN.BAT"};
     const char* const argv[2] = {"dosbox", cmd_line.c_str()};
@@ -1512,6 +1513,7 @@ extern unsigned host_vfs_version;
 
 void retro_set_environment(const retro_environment_t cb)
 {
+    retro::init_core_options();
     /* Take the frontend's VFS when it offers one: CD images are opened through
        it (see BinaryFile), and from version 3 on - which adds stat, mkdir and
        directory listing - so are the files and directories of mounted drives
@@ -1756,8 +1758,13 @@ auto retro_load_game(const retro_game_info* const game) -> bool
 
     if (game && game->path) {
         try {
+#if defined(__SWITCH2__)
+            // Switch 2: the frontend's paths are absolute already
+            load_path = std::filesystem::path(game->path).make_preferred();
+#else
             load_path =
                 std::filesystem::canonical(std::filesystem::path(game->path)).make_preferred();
+#endif
             game_path = load_path;
         }
         catch (const std::filesystem::filesystem_error& e) {
