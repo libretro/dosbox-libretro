@@ -16,9 +16,32 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
+/* Magic limit value that disables segment limit checks */
+/* 8086/80186/286 cores: Magic limit is 64KB - 1 */
+/* All other cores (386 and up): Magic limit is 4GB - 1 */
+#if CPU_CORE <= CPU_ARCHTYPE_286
+#define EANoSegmentLimitMagic 0xFFFFul
+#else
+#define EANoSegmentLimitMagic 0xFFFFFFFFul
+#endif
 
 #define GetEAa												\
-	PhysPt eaa=EALookupTable[rm]();					
+	PhysPt eaa=EALookupTable[rm]();									\
+	(void)eaa
+
+#define GetEAa8086												\
+	PhysPt eaa=EATable8086[rm]();									\
+	(void)eaa
+
+#define GetEAaNDEF											\
+	PhysPt eaa;											\
+	(void)eaa
+
+#define GetEAaN												\
+	eaa=EALookupTable[rm]();
+
+#define GetEAaN8086												\
+	eaa=EATable8086[rm]();
 
 #define GetRMEAa											\
 	GetRM;													\
@@ -132,20 +155,50 @@
 #define EAXId(inst)															\
 	{ inst(reg_eax,Fetchd(),LoadRd,SaveRd);}
 
+
 #define FPU_ESC(code) {														\
-	Bit8u rm=Fetchb();														\
+	uint8_t rm=Fetchb();														\
 	if (rm >= 0xc0) {															\
 		FPU_ESC ## code ## _Normal(rm);										\
+		if (FPU_UnmaskedExceptionPending()) {\
+			FPU_RecordExceptionContext(code,rm);\
+			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);\
+		}\
 	} else {																\
 		GetEAa;FPU_ESC ## code ## _EA(rm,eaa);								\
+		if (FPU_UnmaskedExceptionPending()) {\
+			FPU_RecordExceptionContext(code,rm,true,eaa);\
+			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);\
+		}\
+	}																		\
+}
+
+#define FPU_ESC_SIZE(code, op16) {														\
+	uint8_t rm=Fetchb();														\
+	if (rm >= 0xc0) {															\
+		FPU_ESC ## code ## _Normal(rm);										\
+		if (FPU_UnmaskedExceptionPending()) {\
+			FPU_RecordExceptionContext(code,rm);\
+			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);\
+		}\
+	} else {																\
+		GetEAa;FPU_ESC ## code ## _EA(rm,eaa,op16);								\
+		if (FPU_UnmaskedExceptionPending()) {\
+			FPU_RecordExceptionContext(code,rm,true,eaa);\
+			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);\
+		}\
 	}																		\
 }
 
 #define CASE_W(_WHICH)							\
 	case (OPCODE_NONE+_WHICH):
 
-#define CASE_D(_WHICH)							\
+#if CPU_CORE >= CPU_ARCHTYPE_386
+# define CASE_D(_WHICH)							\
 	case (OPCODE_SIZE+_WHICH):
+#else
+# define CASE_D(_WHICH)
+#endif
 
 #define CASE_B(_WHICH)							\
 	CASE_W(_WHICH)								\
@@ -154,8 +207,12 @@
 #define CASE_0F_W(_WHICH)						\
 	case ((OPCODE_0F|OPCODE_NONE)+_WHICH):
 
-#define CASE_0F_D(_WHICH)						\
+#if CPU_CORE >= CPU_ARCHTYPE_386
+# define CASE_0F_D(_WHICH)						\
 	case ((OPCODE_0F|OPCODE_SIZE)+_WHICH):
+#else
+# define CASE_0F_D(_WHICH)
+#endif
 
 #define CASE_0F_B(_WHICH)						\
 	CASE_0F_W(_WHICH)							\
@@ -168,5 +225,5 @@
 			case 3:								\
 				BaseDS=BaseSS;					\
 		}										\
-		eaa=BaseDS+(Bit16u)(eaa-BaseDS);        \
+		eaa=BaseDS+(uint16_t)(eaa-BaseDS);        \
 	} while(0)

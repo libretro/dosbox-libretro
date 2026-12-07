@@ -22,11 +22,13 @@
 
 #include "dosbox.h"
 #include "inout.h"
+#include "logging.h"
 #include "mixer.h"
 #include "mem.h"
 #include "setup.h"
 #include "pic.h"
 #include "dma.h"
+#include "control.h"
 #include "hardware.h"
 #include <cstring>
 #include <math.h>
@@ -47,24 +49,24 @@ static struct {
 		bool enabled;
 		struct {
 			Bitu base;
-			Bit8u irq,dma;
+			uint8_t irq,dma;
 		} hw;
 		struct {
 			Bitu rate;
-			Bit8u buf[TDAC_DMA_BUFSIZE];
-			Bit8u last_sample;
+			uint8_t buf[TDAC_DMA_BUFSIZE];
+			uint8_t last_sample;
 			DmaChannel * chan;
 			bool transfer_done;
 		} dma;
-		Bit8u mode,control;
-		Bit16u frequency;
-		Bit8u amplitude;
+		uint8_t mode,control;
+		uint16_t frequency;
+		uint8_t amplitude;
 		bool irq_activated;
 	} dac;
 } tandy;
 
-static sn76496_device device_sn76496(machine_config(), 0, 0, SOUND_CLOCK );
-static ncr8496_device device_ncr8496(machine_config(), 0, 0, SOUND_CLOCK);
+static sn76496_device device_sn76496(machine_config(), nullptr, nullptr, SOUND_CLOCK );
+static ncr8496_device device_ncr8496(machine_config(), nullptr, nullptr, SOUND_CLOCK);
 
 static sn76496_base_device* activeDevice = &device_ncr8496;
 #define device (*activeDevice)
@@ -75,7 +77,12 @@ static void SN76496Write(Bitu /*port*/,Bitu data,Bitu /*iolen*/) {
 		tandy.chan->Enable(true);
 		tandy.enabled=true;
 	}
-	device.write(data);
+
+	// assume state change, always.
+	// this hack allows sample accurate rendering without enabling sample accurate mode in the mixer.
+	tandy.chan->FillUp();
+
+	device.write((uint8_t)data);
 
 //	LOG_MSG("3voice write %X at time %7.3f",data,PIC_FullIndex());
 }
@@ -90,11 +97,11 @@ static void SN76496Update(Bitu length) {
 	const Bitu MAX_SAMPLES = 2048;
 	if (length > MAX_SAMPLES)
 		return;
-	Bit16s buffer[MAX_SAMPLES];
-	Bit16s* outputs = buffer;
+	int16_t buffer[MAX_SAMPLES];
+	int16_t* outputs = buffer;
 
 	device_sound_interface::sound_stream stream;
-	static_cast<device_sound_interface&>(device).sound_stream_update(stream, 0, &outputs, length);
+	static_cast<device_sound_interface&>(device).sound_stream_update(stream, nullptr, &outputs, (int)length);
 	tandy.chan->AddSamples_m16(length, buffer);
 }
 
@@ -143,7 +150,7 @@ static void TandyDACModeChanged(void) {
 				if (tandy.dac.dma.chan) {
 					tandy.dac.dma.chan->Register_Callback(TandyDAC_DMA_CallBack);
 					tandy.dac.chan->Enable(true);
-//					LOG_MSG("Tandy DAC: playback started with freqency %f, volume %f",freq,vol);
+//					LOG_MSG("Tandy DAC: playback started with frequency %f, volume %f",freq,vol);
 				}
 			}
 		}
@@ -162,7 +169,7 @@ static void TandyDACWrite(Bitu port,Bitu data,Bitu /*iolen*/) {
 	switch (port) {
 	case 0xc4: {
 		Bitu oldmode = tandy.dac.mode;
-		tandy.dac.mode = (Bit8u)(data&0xff);
+		tandy.dac.mode = (uint8_t)(data&0xff);
 		if ((data&3)!=(oldmode&3)) {
 			TandyDACModeChanged();
 		}
@@ -179,7 +186,7 @@ static void TandyDACWrite(Bitu port,Bitu data,Bitu /*iolen*/) {
 			// joystick mode
 			break;
 		case 1:
-			tandy.dac.control = (Bit8u)(data&0xff);
+			tandy.dac.control = (uint8_t)(data&0xff);
 			break;
 		case 2:
 			break;
@@ -189,7 +196,7 @@ static void TandyDACWrite(Bitu port,Bitu data,Bitu /*iolen*/) {
 		}
 		break;
 	case 0xc6:
-		tandy.dac.frequency = (tandy.dac.frequency & 0xf00) | (Bit8u)(data & 0xff);
+		tandy.dac.frequency = (tandy.dac.frequency & 0xf00) | (uint8_t)(data & 0xff);
 		switch (tandy.dac.mode&3) {
 		case 0:
 			// joystick mode
@@ -202,8 +209,8 @@ static void TandyDACWrite(Bitu port,Bitu data,Bitu /*iolen*/) {
 		}
 		break;
 	case 0xc7:
-		tandy.dac.frequency = (tandy.dac.frequency & 0x00ff) | (((Bit8u)(data & 0xf)) << 8);
-		tandy.dac.amplitude = (Bit8u)(data>>5);
+		tandy.dac.frequency = (tandy.dac.frequency & 0x00ff) | (((uint8_t)(data & 0xf)) << 8);
+		tandy.dac.amplitude = (uint8_t)(data>>5);
 		switch (tandy.dac.mode&3) {
 		case 0:
 			// joystick mode
@@ -223,20 +230,24 @@ static Bitu TandyDACRead(Bitu port,Bitu /*iolen*/) {
 	case 0xc4:
 		return (tandy.dac.mode&0x77) | (tandy.dac.irq_activated ? 0x08 : 0x00);
 	case 0xc6:
-		return (Bit8u)(tandy.dac.frequency&0xff);
+		return (uint8_t)(tandy.dac.frequency&0xff);
 	case 0xc7:
-		return (Bit8u)(((tandy.dac.frequency>>8)&0xf) | (tandy.dac.amplitude<<5));
+		return (uint8_t)(((tandy.dac.frequency>>8)&0xf) | (tandy.dac.amplitude<<5));
 	}
-	LOG_MSG("Tandy DAC: Read from unknown %X",port);
+	LOG_MSG("Tandy DAC: Read from unknown %X", (unsigned int)port);
 	return 0xff;
 }
 
 static void TandyDACGenerateDMASound(Bitu length) {
 	if (length) {
-		Bitu read=tandy.dac.dma.chan->Read(length,tandy.dac.dma.buf);
-		tandy.dac.chan->AddSamples_m8(read,tandy.dac.dma.buf);
+		Bitu read = tandy.dac.dma.chan->Read(length,tandy.dac.dma.buf);
+		if (read > 0) {
+			tandy.dac.chan->AddSamples_m8(read,tandy.dac.dma.buf);
+			tandy.dac.dma.last_sample = tandy.dac.dma.buf[read - 1u];
+		}
+
+		/* repeat the last sample to fill output if not enough */
 		if (read < length) {
-			if (read>0) tandy.dac.dma.last_sample=tandy.dac.dma.buf[read-1];
 			for (Bitu ct=read; ct < length; ct++) {
 				tandy.dac.chan->AddSamples_m8(1,&tandy.dac.dma.last_sample);
 			}
@@ -254,11 +265,29 @@ static void TandyDACUpdate(Bitu length) {
 				tandy.dac.chan->AddSamples_m8(1,&tandy.dac.dma.last_sample);
 			}
 		}
+		/* even if the DAC is disabled hold the last sample and SLOWLY restore DC.
+		 * jumping to silence quickly here causes loud annoying pops in Prince of Persia
+		 * when sound effects play. Prince of Persia seems to emit some very non-zero DC
+		 * value (like 0x08) when not playing sound effects, so this is needed to
+		 * recover from that without pops. This behavior also seems to match DAC behavior
+		 * with Prince of Persia according to real Tandy 1000 TL/3 hardware, complete
+		 * with the 8-bit DAC stepping noise on return to zero. In any case, this
+		 * modification makes the Tandy DAC sound effects in Prince of Persia much
+		 * more enjoyable to listen to and match the apparent sound of real hardware. */
+		/* NTS: This doesn't quite make the DAC step noise heard on real hardware, but
+		 *      it's good enough for now. */
+	} else if (tandy.dac.dma.last_sample != 128) {
+		for (Bitu ct=0; ct < length; ct++) {
+			tandy.dac.chan->AddSamples_m8(1,&tandy.dac.dma.last_sample);
+			if (tandy.dac.dma.last_sample != 128)
+				tandy.dac.dma.last_sample = (uint8_t)(((((int)tandy.dac.dma.last_sample - 128) * 63) / 64) + 128);
+		}
 	} else {
 		tandy.dac.chan->AddSilence();
 	}
 }
 
+uint8_t BIOS_tandy_D4_flag = 0;
 
 class TANDYSOUND: public Module_base {
 private:
@@ -276,11 +305,12 @@ public:
 			enable_hw_tandy_dac=false;
 		}
 
+		BIOS_tandy_D4_flag = 0;
+
 		//Select the correct tandy chip implementation
 		if (machine == MCH_PCJR) activeDevice = &device_sn76496;
 		else activeDevice = &device_ncr8496;
 
-		real_writeb(0x40,0xd4,0x00);
 		if (IS_TANDY_ARCH) {
 			/* enable tandy sound if tandy=true/auto */
 			if ((strcmp(section->Get_string("tandy"),"true")!=0) &&
@@ -291,9 +321,6 @@ public:
 			if ((strcmp(section->Get_string("tandy"),"true")!=0) &&
 				(strcmp(section->Get_string("tandy"),"on")!=0)) return;
 
-			/* ports from second DMA controller conflict with tandy ports */
-			CloseSecondDMAController();
-
 			if (enable_hw_tandy_dac) {
 				WriteHandler[2].Install(0x1e0,SN76496Write,IO_MB,2);
 				WriteHandler[3].Install(0x1e4,TandyDACWrite,IO_MB,4);
@@ -301,8 +328,15 @@ public:
 			}
 		}
 
+		/* ports from second DMA controller conflict with tandy ports at 0xC0.
+		 * Furthermore, the default I/O handlers after de-registration are needed
+		 * to ensure the SN76496 is writeable at port 0xC0 whether you're doing
+		 * normal 8-bit I/O or you're a weirdo like Prince of Persia using 16-bit
+		 * I/O to write frequency values. (bugfix for Tandy mode of Prince of
+		 * Persia). */
+		CloseSecondDMAController();
 
-		Bit32u sample_rate = section->Get_int("tandyrate");
+		uint32_t sample_rate = section->Get_int("tandyrate");
 		tandy.chan=MixerChan.Install(&SN76496Update,sample_rate,"TANDY");
 
 		WriteHandler[0].Install(0xc0,SN76496Write,IO_MB,2);
@@ -314,6 +348,8 @@ public:
 
 			tandy.dac.enabled=true;
 			tandy.dac.chan=MixerChanDAC.Install(&TandyDACUpdate,sample_rate,"TANDYDAC");
+			tandy.dac.chan->SetLowpassFreq(6000);
+			tandy.dac.chan->SetSlewFreq(22050);
 
 			tandy.dac.hw.base=0xc4;
 			tandy.dac.hw.irq =7;
@@ -330,11 +366,11 @@ public:
 		tandy.dac.irq_activated=false;
 		tandy.dac.frequency=0;
 		tandy.dac.amplitude=0;
-		tandy.dac.dma.last_sample=0;
+		tandy.dac.dma.last_sample=128;
 
 
 		tandy.enabled=false;
-		real_writeb(0x40,0xd4,0xff);	/* BIOS Tandy DAC initialization value */
+		BIOS_tandy_D4_flag = 0xFF;
 
 		((device_t&)device).device_start();
 		device.convert_samplerate(sample_rate);
@@ -345,13 +381,128 @@ public:
 
 
 
-static TANDYSOUND* test;
+static TANDYSOUND* test = NULL;
 
 void TANDYSOUND_ShutDown(Section* /*sec*/) {
-	delete test;	
+    if (test) {
+        delete test;
+        test = NULL;
+    }
 }
 
-void TANDYSOUND_Init(Section* sec) {
-	test = new TANDYSOUND(sec);
-	sec->AddDestroyFunction(&TANDYSOUND_ShutDown,true);
+void TANDYSOUND_OnReset(Section* sec) {
+    (void)sec;//UNUSED
+	if (test == NULL && !IS_PC98_ARCH) {
+		LOG(LOG_MISC,LOG_DEBUG)("Allocating Tandy speaker emulation");
+		test = new TANDYSOUND(control->GetSection("speaker"));
+	}
+}
+
+void TANDYSOUND_Init() {
+	LOG(LOG_MISC,LOG_DEBUG)("Initializing Tandy voice emulation");
+
+	AddExitFunction(AddExitFunctionFuncPair(TANDYSOUND_ShutDown),true);
+	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(TANDYSOUND_OnReset));
+}
+
+// save state support
+void *TandyDAC_DMA_CallBack_Func = (void*)((uintptr_t)TandyDAC_DMA_CallBack);
+
+void POD_Save_Tandy_Sound( std::ostream& stream )
+{
+	const char pod_name[32] = "Tandy";
+
+	if( stream.fail() ) return;
+	if( !test ) return;
+	if( !tandy.chan ) return;
+
+
+	WRITE_POD( &pod_name, pod_name );
+
+	//*******************************************
+	//*******************************************
+	//*******************************************
+
+	uint8_t dma_idx;
+
+
+	dma_idx = 0xff;
+	for( int lcv=0; lcv<8; lcv++ ) {
+		if( tandy.dac.dma.chan == GetDMAChannel(lcv) ) { dma_idx = lcv; break; }
+	}
+
+	// *******************************************
+	// *******************************************
+	// *******************************************
+
+	// - near-pure data
+	WRITE_POD( &tandy, tandy );
+
+	// - reloc ptr
+	WRITE_POD( &dma_idx, dma_idx );
+
+	// *******************************************
+	// *******************************************
+	// *******************************************
+
+    activeDevice->SaveState(stream);
+
+	tandy.chan->SaveState(stream);
+	tandy.dac.chan->SaveState(stream);
+}
+
+void POD_Load_Tandy_Sound( std::istream& stream )
+{
+	char pod_name[32] = {0};
+
+	if( stream.fail() ) return;
+	if( !test ) return;
+	if( !tandy.chan ) return;
+
+
+	// error checking
+	READ_POD( &pod_name, pod_name );
+	if( strcmp( pod_name, "Tandy" ) ) {
+		stream.clear( std::istream::failbit | std::istream::badbit );
+		return;
+	}
+
+	//************************************************
+	//************************************************
+	//************************************************
+
+	uint8_t dma_idx;
+	MixerChannel *chan_old, *dac_chan_old;
+
+	// - save static ptrs
+	chan_old = tandy.chan;
+	dac_chan_old = tandy.dac.chan;
+
+	// *******************************************
+	// *******************************************
+	// *******************************************
+
+	// - near-pure data
+	READ_POD( &tandy, tandy );
+
+	// - reloc ptr
+	READ_POD( &dma_idx, dma_idx );
+
+	// *******************************************
+	// *******************************************
+	// *******************************************
+	tandy.dac.dma.chan = NULL;
+	if( dma_idx != 0xff ) tandy.dac.dma.chan = GetDMAChannel(dma_idx);
+
+	// *******************************************
+	// *******************************************
+	// *******************************************
+
+	// - restore static ptrs
+	tandy.chan = chan_old;
+	tandy.dac.chan = dac_chan_old;
+    activeDevice->LoadState(stream);
+
+	tandy.chan->LoadState(stream);
+	tandy.dac.chan->LoadState(stream);
 }

@@ -54,7 +54,7 @@
     Voodoo 2:
         2,4MB frame buffer RAM
         2,4,8,16MB texture RAM
-        90MHz clock frquency
+        90MHz clock frequency
         clears @ 2 pixels/clock (RGB and depth simultaneously)
         renders @ 1 pixel/clock
         ultrafast clears @ 16 pixels/clock
@@ -72,11 +72,12 @@ iterated W    = 18.32 [48 bits]
 
 
 #include <stdlib.h>
-#include <math.h>
 #include <string.h>
+#include <math.h>
 
 #include "dosbox.h"
 #include "cross.h"
+#include "logging.h"
 
 #include "voodoo_emu.h"
 #include "voodoo_opengl.h"
@@ -92,9 +93,6 @@ voodoo_state *v;
 #define LOG_LFB				(0)
 #define LOG_TEXTURE_RAM		(0)
 #define LOG_RASTERIZERS		(0)
-
-#define TRUE 1
-#define FALSE 0
 
 
 /* fast dither lookup */
@@ -567,7 +565,7 @@ void init_fbi(voodoo_state *v, fbi_state *f, int fbmem)
 	v->fbi.clut[32] = MAKE_ARGB(32,0xff,0xff,0xff); */
 
 	/* allocate a VBLANK timer */
-	f->vblank = FALSE;
+	f->vblank = false;
 
 	/* initialize the memory FIFO */
 	f->fifo.size = 0;
@@ -906,8 +904,9 @@ void ncc_table_write(ncc_table *n, UINT32 regnum, UINT32 data)
 		n->qb[regnum] = (INT32)(data << 23) >> 23;
 	}
 
-	/* mark the table dirty */
+	/* mark the table dirty, including cached GL colors derived from it */
 	n->dirty = true;
+	palette_changed = true;
 }
 
 
@@ -915,7 +914,7 @@ void ncc_table_update(ncc_table *n)
 {
 	int r, g, b, i;
 
-	/* generte all 256 possibilities */
+	/* generate all 256 possibilities */
 	for (i = 0; i < 256; i++)
 	{
 		int vi = (i >> 2) & 0x03;
@@ -986,7 +985,7 @@ void dacdata_r(dac_state *d, UINT8 regnum)
 
 /*************************************
  *
- *  Texuture parameter computation
+ *  Texture parameter computation
  *
  *************************************/
 
@@ -1091,17 +1090,15 @@ INLINE INT32 prepare_tmu(tmu_state *t)
 
 	/* if the texture parameters are dirty, update them */
 	if (t->regdirty)
-	{
 		recompute_texture_params(t);
 
-		/* ensure that the NCC tables are up to date */
-		if ((TEXMODE_FORMAT(t->reg[textureMode].u) & 7) == 1)
-		{
-			ncc_table *n = &t->ncc[TEXMODE_NCC_TABLE_SELECT(t->reg[textureMode].u)];
-			t->texel[1] = t->texel[9] = n->texel;
-			if (n->dirty)
-				ncc_table_update(n);
-		}
+	/* NCC writes dirty the table independently of texture layout registers. */
+	if ((TEXMODE_FORMAT(t->reg[textureMode].u) & 7) == 1)
+	{
+		ncc_table *n = &t->ncc[TEXMODE_NCC_TABLE_SELECT(t->reg[textureMode].u)];
+		t->texel[1] = t->texel[9] = n->texel;
+		if (n->dirty)
+			ncc_table_update(n);
 	}
 
 	/* compute (ds^2 + dt^2) in both X and Y as 28.36 numbers */
@@ -1136,7 +1133,8 @@ void poly_render_triangle(void *dest, poly_draw_scanline_func callback, const po
 	INT32 curscan, scaninc=1;
 
 	INT32 v1yclip, v3yclip;
-	INT32 v1y, v3y, v1x;
+    INT32 v1y, v3y;
+    //INT32 v1x; UNUSED
 
 	/* first sort by Y */
 	if (v2->y < v1->y)
@@ -1159,7 +1157,7 @@ void poly_render_triangle(void *dest, poly_draw_scanline_func callback, const po
 	}
 
 	/* compute some integral X/Y vertex values */
-	v1x = round_coordinate(v1->x);
+	//v1x = round_coordinate(v1->x); UNUSED
 	v1y = round_coordinate(v1->y);
 	v3y = round_coordinate(v3->y);
 
@@ -1297,10 +1295,10 @@ static void update_statistics(voodoo_state *v, bool accumulate)
  *************************************/
 
 void register_w(UINT32 offset, UINT32 data) {
-	voodoo_reg reg;
+	//voodoo_reg reg; UNUSED
 	UINT32 regnum  = (offset) & 0xff;
 	UINT32 chips   = (offset>>8) & 0xf;
-	reg.u = data;
+	//reg.u = data; UNUSED
 
 	INT64 data64;
 
@@ -1558,12 +1556,12 @@ void register_w(UINT32 offset, UINT32 data) {
 		case sARGB:
 			if (chips & 1)
 			{
-				//CPU_Core_Dyn_X86_SaveDHFPUState();
+				CPU_Core_Dyn_X86_SaveDHFPUState();
 				v->reg[sAlpha].f = (float)RGB_ALPHA(data);
 				v->reg[sRed].f = (float)RGB_RED(data);
 				v->reg[sGreen].f = (float)RGB_GREEN(data);
 				v->reg[sBlue].f = (float)RGB_BLUE(data);
-				//CPU_Core_Dyn_X86_RestoreDHFPUState();
+				CPU_Core_Dyn_X86_RestoreDHFPUState();
 			}
 			break;
 
@@ -1580,9 +1578,9 @@ void register_w(UINT32 offset, UINT32 data) {
 			if (chips & 1) {
 				if (v->ogl && v->active && (FBZMODE_Y_ORIGIN(v->reg[fbzMode].u)!=FBZMODE_Y_ORIGIN(data))) {
 					v->reg[fbzMode].u = data;
-					//CPU_Core_Dyn_X86_SaveDHFPUState();
+					CPU_Core_Dyn_X86_SaveDHFPUState();
 					voodoo_ogl_set_window(v);
-					//CPU_Core_Dyn_X86_RestoreDHFPUState();
+					CPU_Core_Dyn_X86_RestoreDHFPUState();
 				} else {
 					v->reg[fbzMode].u = data;
 				}
@@ -1597,29 +1595,29 @@ void register_w(UINT32 offset, UINT32 data) {
 
 		/* triangle drawing */
 		case triangleCMD:
-			//CPU_Core_Dyn_X86_SaveDHFPUState();
+			CPU_Core_Dyn_X86_SaveDHFPUState();
 			triangle(v);
-			//CPU_Core_Dyn_X86_RestoreDHFPUState();
+			CPU_Core_Dyn_X86_RestoreDHFPUState();
 			break;
 
 		case ftriangleCMD:
-			//CPU_Core_Dyn_X86_SaveDHFPUState();
+			CPU_Core_Dyn_X86_SaveDHFPUState();
 			triangle(v);
-			//CPU_Core_Dyn_X86_RestoreDHFPUState();
+			CPU_Core_Dyn_X86_RestoreDHFPUState();
 			break;
 
 		case sBeginTriCMD:
 //			E_Exit("begin tri");
-			//CPU_Core_Dyn_X86_SaveDHFPUState();
+			CPU_Core_Dyn_X86_SaveDHFPUState();
 			begin_triangle(v);
-			//CPU_Core_Dyn_X86_RestoreDHFPUState();
+			CPU_Core_Dyn_X86_RestoreDHFPUState();
 			break;
 
 		case sDrawTriCMD:
 //			E_Exit("draw tri");
-			//CPU_Core_Dyn_X86_SaveDHFPUState();
+			CPU_Core_Dyn_X86_SaveDHFPUState();
 			draw_triangle(v);
-			//CPU_Core_Dyn_X86_RestoreDHFPUState();
+			CPU_Core_Dyn_X86_RestoreDHFPUState();
 			break;
 
 		/* other commands */
@@ -1631,15 +1629,15 @@ void register_w(UINT32 offset, UINT32 data) {
 			break;
 
 		case fastfillCMD:
-			//CPU_Core_Dyn_X86_SaveDHFPUState();
+			CPU_Core_Dyn_X86_SaveDHFPUState();
 			fastfill(v);
-			//CPU_Core_Dyn_X86_RestoreDHFPUState();
+			CPU_Core_Dyn_X86_RestoreDHFPUState();
 			break;
 
 		case swapbufferCMD:
-//			//CPU_Core_Dyn_X86_SaveDHFPUState();
+//			CPU_Core_Dyn_X86_SaveDHFPUState();
 			swapbuffer(v, data);
-//			//CPU_Core_Dyn_X86_RestoreDHFPUState();
+//			CPU_Core_Dyn_X86_RestoreDHFPUState();
 			break;
 
 		/* gamma table access -- Voodoo/Voodoo2 only */
@@ -1680,7 +1678,7 @@ void register_w(UINT32 offset, UINT32 data) {
 				v->reg[regnum].u = data;
 				if (v->reg[hSync].u != 0 && v->reg[vSync].u != 0 && v->reg[videoDimensions].u != 0)
 				{
-					//CPU_Core_Dyn_X86_SaveDHFPUState();
+					CPU_Core_Dyn_X86_SaveDHFPUState();
 					int htotal = ((v->reg[hSync].u >> 16) & 0x3ff) + 1 + (v->reg[hSync].u & 0xff) + 1;
 					int vtotal = ((v->reg[vSync].u >> 16) & 0xfff) + (v->reg[vSync].u & 0xfff);
 					int hvis = v->reg[videoDimensions].u & 0x3ff;
@@ -1757,7 +1755,7 @@ void register_w(UINT32 offset, UINT32 data) {
 						recompute_video_memory(v);
 
 					Voodoo_UpdateScreenStart();
-					//CPU_Core_Dyn_X86_RestoreDHFPUState();
+					CPU_Core_Dyn_X86_RestoreDHFPUState();
 				}
 			}
 			break;
@@ -1766,13 +1764,13 @@ void register_w(UINT32 offset, UINT32 data) {
 		case fbiInit0:
 			if ((chips & 1) && INITEN_ENABLE_HW_INIT(v->pci.init_enable))
 			{
-				//CPU_Core_Dyn_X86_SaveDHFPUState();
+				CPU_Core_Dyn_X86_SaveDHFPUState();
 				Voodoo_Output_Enable(FBIINIT0_VGA_PASSTHRU(data));
 				v->reg[fbiInit0].u = data;
 				if (FBIINIT0_GRAPHICS_RESET(data))
 					soft_reset(v);
 				recompute_video_memory(v);
-				//CPU_Core_Dyn_X86_RestoreDHFPUState();
+				CPU_Core_Dyn_X86_RestoreDHFPUState();
 			}
 			break;
 
@@ -1911,9 +1909,9 @@ void register_w(UINT32 offset, UINT32 data) {
 		case clipLeftRight:
 			if (chips & 1) v->reg[0x000 + regnum].u = data;
 			if (v->ogl) {
-				//CPU_Core_Dyn_X86_SaveDHFPUState();
+				CPU_Core_Dyn_X86_SaveDHFPUState();
 				voodoo_ogl_clip_window(v);
-				//CPU_Core_Dyn_X86_RestoreDHFPUState();
+				CPU_Core_Dyn_X86_RestoreDHFPUState();
 			}
 			break;
 
@@ -2181,7 +2179,7 @@ void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 	/* simple case: no pipeline */
 	if (!LFBMODE_ENABLE_PIXEL_PIPELINE(v->reg[lfbMode].u))
 	{
-		DECLARE_DITHER_POINTERS;
+		DECLARE_DITHER_POINTERS_;
 		UINT32 bufoffs;
 
 		if (LOG_LFB) LOG(LOG_VOODOO,LOG_WARN)("VOODOO.LFB:write raw mode %X (%d,%d) = %08X & %08X\n", LFBMODE_WRITE_FORMAT(v->reg[lfbMode].u), x, y, data, mem_mask);
@@ -2195,7 +2193,7 @@ void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 		bufoffs = scry * v->fbi.rowpixels + x;
 
 		/* compute dithering */
-		COMPUTE_DITHER_POINTERS(v->reg[fbzMode].u, y);
+		COMPUTE_DITHER_POINTERS_(v->reg[fbzMode].u, y,,);
 
 		/* loop over up to two pixels */
 		for (pix = 0; mask; pix++)
@@ -2213,7 +2211,9 @@ void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 						voodoo_ogl_draw_pixel(x, scry+1, has_rgb, has_alpha, sr[pix], sg[pix], sb[pix], sa[pix]);
 					}
 					if (has_depth) {
+#if C_OPENGL
 						voodoo_ogl_draw_z(x, scry+1, sw[pix]);
+#endif
 					}
 				} else {
 					/* write to the RGB buffer */
@@ -2415,6 +2415,7 @@ void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 						LOG_MSG("blend RGB c_local");
 						break;
 					case 2:		/* a_other */
+						blendr = blendg = blendb = 0; // HACK: Gotta fill them with something --J.C
 //						blendr = blendg = blendb = c_other.rgb.a;
 						LOG_MSG("blend RGB a_other");
 						break;
@@ -2423,10 +2424,12 @@ void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 						LOG_MSG("blend RGB a_local");
 						break;
 					case 4:		/* texture alpha */
+						blendr = blendg = blendb = 0; // HACK: Gotta fill them with something --J.C
 //						blendr = blendg = blendb = texel.rgb.a;
 						LOG_MSG("blend RGB texture alpha");
 						break;
 					case 5:		/* texture RGB (Voodoo 2 only) */
+						blendr = blendg = blendb = 0; // HACK: Gotta fill them with something --J.C
 /*						blendr = texel.rgb.r;
 						blendg = texel.rgb.g;
 						blendb = texel.rgb.b; */
@@ -2446,6 +2449,7 @@ void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 //						LOG_MSG("blend alpha a_local");
 						break;
 					case 2:		/* a_other */
+						blenda = 0; /* HACK: gotta fill it with something */
 //						blenda = c_other.rgb.a;
 						LOG_MSG("blend alpha a_other");
 						break;
@@ -2454,6 +2458,7 @@ void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 						LOG_MSG("blend alpha a_local");
 						break;
 					case 4:		/* texture alpha */
+						blenda = 0; /* HACK: gotta fill it with something */
 //						blenda = texel.rgb.a;
 						LOG_MSG("blend alpha texture alpha");
 						break;
@@ -2607,26 +2612,25 @@ INT32 texture_w(UINT32 offset, UINT32 data) {
 		tbaseaddr &= t->mask;
 
 		bool changed = false;
-		if (dest[BYTE4_XOR_LE(tbaseaddr + 0)] != ((data >> 0) & 0xff)) {
-			dest[BYTE4_XOR_LE(tbaseaddr + 0)] = (data >> 0) & 0xff;
+		if (dest[BYTE4_XOR_LE((tbaseaddr + 0) & t->mask)] != ((data >> 0) & 0xff)) {
+			dest[BYTE4_XOR_LE((tbaseaddr + 0) & t->mask)] = (data >> 0) & 0xff;
 			changed = true;
 		}
-		if (dest[BYTE4_XOR_LE(tbaseaddr + 1)] != ((data >> 8) & 0xff)) {
-			dest[BYTE4_XOR_LE(tbaseaddr + 1)] = (data >> 8) & 0xff;
+		if (dest[BYTE4_XOR_LE((tbaseaddr + 1) & t->mask)] != ((data >> 8) & 0xff)) {
+			dest[BYTE4_XOR_LE((tbaseaddr + 1) & t->mask)] = (data >> 8) & 0xff;
 			changed = true;
 		}
-		if (dest[BYTE4_XOR_LE(tbaseaddr + 2)] != ((data >> 16) & 0xff)) {
-			dest[BYTE4_XOR_LE(tbaseaddr + 2)] = (data >> 16) & 0xff;
+		if (dest[BYTE4_XOR_LE((tbaseaddr + 2) & t->mask)] != ((data >> 16) & 0xff)) {
+			dest[BYTE4_XOR_LE((tbaseaddr + 2) & t->mask)] = (data >> 16) & 0xff;
 			changed = true;
 		}
-		if (dest[BYTE4_XOR_LE(tbaseaddr + 3)] != ((data >> 24) & 0xff)) {
-			dest[BYTE4_XOR_LE(tbaseaddr + 3)] = (data >> 24) & 0xff;
+		if (dest[BYTE4_XOR_LE((tbaseaddr + 3) & t->mask)] != ((data >> 24) & 0xff)) {
+			dest[BYTE4_XOR_LE((tbaseaddr + 3) & t->mask)] = (data >> 24) & 0xff;
 			changed = true;
 		}
 
 		if (changed && v->ogl && v->active) {
-			voodoo_ogl_texture_clear(t->lodoffset[lod],tmunum);
-			voodoo_ogl_texture_clear(t->lodoffset[t->lodmin],tmunum);
+			voodoo_ogl_texture_clear(tbaseaddr,tmunum);
 		}
 	}
 
@@ -2659,18 +2663,17 @@ INT32 texture_w(UINT32 offset, UINT32 data) {
 		tbaseaddr >>= 1;
 
 		bool changed = false;
-		if (dest[BYTE_XOR_LE(tbaseaddr + 0)] != ((data >> 0) & 0xffff)) {
-			dest[BYTE_XOR_LE(tbaseaddr + 0)] = (data >> 0) & 0xffff;
+		if (dest[BYTE_XOR_LE((tbaseaddr + 0) & (t->mask >> 1))] != ((data >> 0) & 0xffff)) {
+			dest[BYTE_XOR_LE((tbaseaddr + 0) & (t->mask >> 1))] = (data >> 0) & 0xffff;
 			changed = true;
 		}
-		if (dest[BYTE_XOR_LE(tbaseaddr + 1)] != ((data >> 16) & 0xffff)) {
-			dest[BYTE_XOR_LE(tbaseaddr + 1)] = (data >> 16) & 0xffff;
+		if (dest[BYTE_XOR_LE((tbaseaddr + 1) & (t->mask >> 1))] != ((data >> 16) & 0xffff)) {
+			dest[BYTE_XOR_LE((tbaseaddr + 1) & (t->mask >> 1))] = (data >> 16) & 0xffff;
 			changed = true;
 		}
 
 		if (changed && v->ogl && v->active) {
-			voodoo_ogl_texture_clear(t->lodoffset[lod],tmunum);
-			voodoo_ogl_texture_clear(t->lodoffset[t->lodmin],tmunum);
+			voodoo_ogl_texture_clear(tbaseaddr << 1,tmunum);
 		}
 	}
 
@@ -2706,7 +2709,7 @@ UINT32 register_r(UINT32 offset)
 	switch (regnum)
 	{
 		case status:
-			//CPU_Core_Dyn_X86_SaveDHFPUState();
+			CPU_Core_Dyn_X86_SaveDHFPUState();
 
 			/* start with a blank slate */
 			result = 0;
@@ -2742,7 +2745,7 @@ UINT32 register_r(UINT32 offset)
 
 			/* bit 31 is not used */
 
-			//CPU_Core_Dyn_X86_RestoreDHFPUState();
+			CPU_Core_Dyn_X86_RestoreDHFPUState();
 
 			break;
 
@@ -2750,15 +2753,15 @@ UINT32 register_r(UINT32 offset)
 			if (v->type < VOODOO_2)
 				break;
 
-			//CPU_Core_Dyn_X86_SaveDHFPUState();
+			CPU_Core_Dyn_X86_SaveDHFPUState();
 
 			/* start with a blank slate */
 			result = 0;
 
-			result |= ((Bit32u)(Voodoo_GetVRetracePosition() * 0x1fff)) & 0x1fff;
-			result |= (((Bit32u)(Voodoo_GetHRetracePosition() * 0x7ff)) & 0x7ff) << 16;
+			result |= ((uint32_t)(Voodoo_GetVRetracePosition() * 0x1fff)) & 0x1fff;
+			result |= (((uint32_t)(Voodoo_GetHRetracePosition() * 0x7ff)) & 0x7ff) << 16;
 
-			//CPU_Core_Dyn_X86_RestoreDHFPUState();
+			CPU_Core_Dyn_X86_RestoreDHFPUState();
 			break;
 
 		/* bit 2 of the initEnable register maps this to dacRead */
@@ -2785,7 +2788,7 @@ UINT32 register_r(UINT32 offset)
 		case fbiZfuncFail:
 		case fbiAfuncFail:
 		case fbiPixelsOut:
-			update_statistics(v, TRUE);
+			update_statistics(v, true);
 		case fbiTrianglesOut:
 			result = v->reg[regnum].u & 0xffffff;
 			break;
@@ -3102,12 +3105,14 @@ void fastfill(voodoo_state *v)
 	int sx = (v->reg[clipLeftRight].u >> 16) & 0x3ff;
 	int ex = (v->reg[clipLeftRight].u >> 0) & 0x3ff;
 	int sy = (v->reg[clipLowYHighY].u >> 16) & 0x3ff;
-	int ey = (v->reg[clipLowYHighY].u >> 0) & 0x3ff;
+	unsigned int ey = (v->reg[clipLowYHighY].u >> 0) & 0x3ff;
 
 	poly_extent extents[64];
 	UINT16 dithermatrix[16];
 	UINT16 *drawbuf = NULL;
-	int extnum, x, y;
+    unsigned int extnum;
+    int x;
+    unsigned int y;
 
 	/* if we're not clearing either, take no time */
 	if (!FBZMODE_RGB_BUFFER_MASK(v->reg[fbzMode].u) && !FBZMODE_AUX_BUFFER_MASK(v->reg[fbzMode].u))
@@ -3135,8 +3140,8 @@ void fastfill(voodoo_state *v)
 		/* determine the dither pattern */
 		for (y = 0; y < 4; y++)
 		{
-			DECLARE_DITHER_POINTERS;
-			COMPUTE_DITHER_POINTERS(v->reg[fbzMode].u, y);
+			DECLARE_DITHER_POINTERS_;
+			COMPUTE_DITHER_POINTERS_(v->reg[fbzMode].u, y,,);
 			for (x = 0; x < 4; x++)
 			{
 				int r = v->reg[color1].rgb.r;
@@ -3593,11 +3598,7 @@ static raster_info *add_rasterizer(voodoo_state *v, const raster_info *cinfo)
 
 	if (LOG_RASTERIZERS)
 		LOG_MSG("Adding rasterizer @ %p : %08X %08X %08X %08X %08X %08X (hash=%d)\n",
-#ifdef __LIBRETRO__
-				fmt::ptr(info->callback),
-#else
-				info->callback,
-#endif
+				(void*)(info->callback),
 				info->eff_color_path, info->eff_alpha_mode, info->eff_fog_mode, info->eff_fbz_mode,
 				info->eff_tex_mode_0, info->eff_tex_mode_1, hash);
 
@@ -3655,7 +3656,7 @@ static raster_info *find_rasterizer(voodoo_state *v, int texcount)
 	curinfo.display = 0;
 	curinfo.polys = 0;
 	curinfo.hits = 0;
-	curinfo.next = 0;
+	curinfo.next = nullptr;
 	curinfo.shader_ready = false;
 
 	return add_rasterizer(v, &curinfo);
@@ -3737,7 +3738,9 @@ void voodoo_set_window(void) {
 
 void voodoo_leave(void) {
 	if (v->ogl) {
+#if C_OPENGL
 		voodoo_ogl_leave(true);
+#endif
 	}
 	v->active = false;
 }
@@ -3759,6 +3762,8 @@ void voodoo_update_dimensions(void) {
 	v->ogl_dimchange = false;
 
 	if (v->ogl) {
+#if C_OPENGL
 		voodoo_ogl_update_dimensions();
+#endif
 	}
 }

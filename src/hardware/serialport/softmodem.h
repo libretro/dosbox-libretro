@@ -21,6 +21,7 @@
 #define DOSBOX_SERIALMODEM_H
 
 #include "dosbox.h"
+#include "logging.h"
 #if C_MODEM
 #include "serialport.h"
 
@@ -42,20 +43,28 @@
 
 enum ResTypes {
 	ResNONE,
-	ResOK,ResERROR,
-	ResCONNECT,ResRING,
-	ResBUSY,ResNODIALTONE,ResNOCARRIER
+	ResOK,
+	ResERROR,
+	ResCONNECT,
+	ResRING,
+	ResBUSY,
+	ResNODIALTONE,
+	ResNOCARRIER,
+	ResNOANSWER
 };
 
 #define TEL_CLIENT 0
 #define TEL_SERVER 1
 
+bool MODEM_ReadPhonebook(const std::string &filename);
+void MODEM_ClearPhonebook();
+
 class CFifo {
 public:
 	CFifo(Bitu _size) {
-		size=_size;
-		pos=used=0;
-		data=new Bit8u[size];
+		size = _size;
+		pos = used = 0;
+		data = new uint8_t[size];
 	}
 	~CFifo() {
 		delete[] data;
@@ -67,31 +76,32 @@ public:
 		return used;
 	}
 	void clear(void) {
-		used=pos=0;
+		used = pos = 0;
 	}
 
-	void addb(Bit8u _val) {
+	void addb(uint8_t _val) {
 		if(used>=size) {
 			static Bits lcount=0;
-			if (lcount<1000) {
+			if (lcount < 1000) {
 				lcount++;
 				LOG_MSG("MODEM: FIFO Overflow! (addb)");
 			}
 			return;
 		}
-		//assert(used<size);
-		Bitu where=pos+used;
-		if (where>=size) where-=size;
-		data[where]=_val;
-		//LOG_MSG("+%x",_val);
+		//assert(used < size);
+		Bitu where = pos + used;
+		if (where >= size) where -= size;
+		data[where] = _val;
+		//LOG_MSG("+%x", _val);
 		used++;
 	}
-	void adds(Bit8u * _str,Bitu _len) {
-		if((used+_len)>size) {
+	void adds(uint8_t * _str, Bitu _len) {
+		if((used+_len) > size) {
 			static Bits lcount=0;
-			if (lcount<1000) {
+			if (lcount < 1000) {
 				lcount++;
-				LOG_MSG("MODEM: FIFO Overflow! (adds len %" sBitfs(u) ")",_len);
+				LOG_MSG("MODEM: FIFO Overflow! (adds len %u)",
+					static_cast<uint32_t>(_len));
 			}
 			return;
 		}
@@ -100,55 +110,56 @@ public:
 		Bitu where=pos+used;
 		used+=_len;
 		while (_len--) {
-			if (where>=size) where-=size;
-			//LOG_MSG("+'%x'",*_str);
-			data[where++]=*_str++;
+			if (where >= size) where -= size;
+			//LOG_MSG("+'%x'", *_str);
+			data[where++] = *_str++;
 		}
 	}
-	Bit8u getb(void) {
+	uint8_t getb(void) {
 		if (!used) {
 			static Bits lcount=0;
-			if (lcount<1000) {
+			if (lcount < 1000) {
 				lcount++;
 				LOG_MSG("MODEM: FIFO UNDERFLOW! (getb)");
 			}
 			return data[pos];
 		}
 			Bitu where=pos;
-		if (++pos>=size) pos-=size;
+		if (++pos >= size) pos -= size;
 		used--;
-		//LOG_MSG("-%x",data[where]);
+		//LOG_MSG("-%x", data[where]);
 		return data[where];
 	}
-	void gets(Bit8u * _str,Bitu _len) {
+	void gets(uint8_t * _str,Bitu _len) {
 		if (!used) {
 			static Bits lcount=0;
-			if (lcount<1000) {
+			if (lcount < 1000) {
 				lcount++;
-				LOG_MSG("MODEM: FIFO UNDERFLOW! (gets len %" sBitfs(d) ")",_len);
+				LOG_MSG("MODEM: FIFO UNDERFLOW! (gets len %u)",
+					static_cast<uint32_t>(_len));
 			}
 			return;
 		}
 			//assert(used>=_len);
 		used-=_len;
 		while (_len--) {
-			//LOG_MSG("-%x",data[pos]);
-			*_str++=data[pos];
+			//LOG_MSG("-%x", data[pos]);
+			*_str++ = data[pos];
 			if (++pos>=size) pos-=size;
 		}
 	}
 private:
-	Bit8u * data;
-	Bitu size,pos,used;
+	uint8_t *data;
+	Bitu size, pos, used;
 };
 #define MREG_AUTOANSWER_COUNT 0
-#define MREG_RING_COUNT 1
-#define MREG_ESCAPE_CHAR 2
-#define MREG_CR_CHAR 3
-#define MREG_LF_CHAR 4
-#define MREG_BACKSPACE_CHAR 5
-#define MREG_GUARD_TIME 12
-
+#define MREG_RING_COUNT       1
+#define MREG_ESCAPE_CHAR      2
+#define MREG_CR_CHAR          3
+#define MREG_LF_CHAR          4
+#define MREG_BACKSPACE_CHAR   5
+#define MREG_GUARD_TIME       12
+#define MREG_DTR_DELAY        25
 
 class CSerialModem : public CSerial {
 public:
@@ -169,32 +180,32 @@ public:
 	void EnterConnectedState();
 
 	void openConnection(void);
-	bool Dial(char * host);
+	bool Dial(const char *host);
 	void AcceptIncomingCall(void);
-	Bitu ScanNumber(char * & scan);
-	char GetChar(char * & scan);
+	Bitu ScanNumber(char *&scan);
+	char GetChar(char *&scan);
 
 	void DoCommand();
 	
 	void MC_Changed(Bitu new_mc);
 
-	void TelnetEmulation(Bit8u * data, Bitu size);
+	void TelnetEmulation(uint8_t * data, Bitu size);
 
 	//TODO
 	void Timer2(void);
-	void handleUpperEvent(Bit16u type);
+	void handleUpperEvent(uint16_t type) override;
 
 	void RXBufferEmpty();
 
-	void transmitByte(Bit8u val, bool first);
-	void updatePortConfig(Bit16u divider, Bit8u lcr);
-	void updateMSR();
+	void transmitByte(uint8_t val, bool first) override;
+	void updatePortConfig(double baudrate, uint8_t lcr) override;
+	void updateMSR() override;
 
-	void setBreak(bool);
+	void setBreak(bool) override;
 
-	void setRTSDTR(bool rts, bool dtr);
-	void setRTS(bool val);
-	void setDTR(bool val);
+	void setRTSDTR(bool rts, bool dtr) override;
+	void setRTS(bool val) override;
+	void setDTR(bool val) override;
 
 protected:
 	char cmdbuf[255];
@@ -211,7 +222,7 @@ protected:
 	bool connected;
 	Bitu doresponse;
 
-	Bit8u waiting_tx_character;
+	uint8_t waiting_tx_character;
 
 	Bitu cmdpause;
 	Bits ringtimer;
@@ -219,16 +230,17 @@ protected:
 	Bitu plusinc;
 	Bitu cmdpos;
 	Bitu flowcontrol;
-
-	Bit8u tmpbuf[MODEM_BUFFER_QUEUE_SIZE];
+	Bitu dtrmode;
+	Bits dtrofftimer;
+	uint8_t tmpbuf[MODEM_BUFFER_QUEUE_SIZE];
 
 	Bitu listenport;
-	Bit8u reg[SREGS];
+	uint8_t reg[SREGS];
 	
-	
-	TCPServerSocket* serversocket;
-	TCPClientSocket* clientsocket;
-	TCPClientSocket* waitingclientsocket;
+	SocketTypesE socketType = SOCKET_TYPE_TCP;
+	NETServerSocket* serversocket;
+	NETClientSocket* clientsocket;
+	NETClientSocket* waitingclientsocket;
 
 	struct {
 		bool binary[2];
@@ -238,7 +250,7 @@ protected:
 					
 		bool inIAC;
 		bool recCommand;
-		Bit8u command;
+		uint8_t command;
 	} telClient;
 	struct {
 		bool active;

@@ -23,6 +23,53 @@
 #include "decoder_opcodes.h"
 
 #include "dyn_fpu.h"
+#include <stddef.h>
+
+static bool DynFpuInterruptPending()
+{
+	return PIC_IRQCheck != 0;
+}
+
+static void dyn_fpu_check_irqrequest()
+{
+	gen_call_function_raw(DynFpuInterruptPending);
+	save_info_dynrec[used_save_info_dynrec].branch_pos =
+	        gen_create_branch_long_nonzero(FC_RETOP, false);
+	if (!decode.cycles) decode.cycles++;
+	save_info_dynrec[used_save_info_dynrec].cycles = decode.cycles;
+	save_info_dynrec[used_save_info_dynrec].eip_change =
+	        decode.code - decode.code_start;
+	if (!cpu.code.big)
+		save_info_dynrec[used_save_info_dynrec].eip_change &= 0xffff;
+	save_info_dynrec[used_save_info_dynrec].type = normal;
+	used_save_info_dynrec++;
+}
+
+static void dyn_fpu_post_instruction(uint16_t opcode)
+{
+	gen_call_function_II(FPU_NumericExceptionWithContext,
+	                     decode.op_start - decode.code_start, opcode);
+	dyn_check_exception(FC_RETOP);
+	dyn_fpu_check_irqrequest();
+}
+
+static void dyn_fpu_post_wait()
+{
+	gen_call_function_raw(FPU_NumericException);
+	dyn_check_exception(FC_RETOP);
+	dyn_fpu_check_irqrequest();
+}
+
+static void dyn_fpu_pre_instruction()
+{
+	gen_call_function_raw(FPU_CoprocessorException);
+	dyn_check_exception(FC_RETOP);
+}
+
+#include "lock.h"
+static INLINE uint8_t LockPrefixRead(PhysPt address) {
+	return mem_readb(address);
+}
 
 /*
 	The function CreateCacheBlock translates the instruction stream
@@ -32,6 +79,8 @@
 */
 
 static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,PhysPt start,Bitu max_opcodes) {
+	cache_remap_rw();
+
 	// initialize a load of variables
 	decode.code_start=start;
 	decode.code=start;
@@ -41,14 +90,14 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	decode.page.invmap=codepage->invalidation_map;
 	decode.page.first=start >> 12;
 	decode.active_block=decode.block=cache_openblock();
-	decode.block->page.start=(Bit16u)decode.page.index;
+	decode.block->page.start=(uint16_t)decode.page.index;
 	codepage->AddCacheBlock(decode.block);
 
 	InitFlagsOptimization();
 
 	// every codeblock that is run sets cache.block.running to itself
 	// so the block linking knows the last executed block
-	gen_mov_direct_ptr(&cache.block.running,(Bitu)decode.block);
+	gen_mov_direct_ptr(&cache.block.running,(DRC_PTR_SIZE_IM)decode.block);
 
 	// start with the cycles check
 	gen_mov_word_to_reg(FC_RETOP,&CPU_Cycles,true);
@@ -188,6 +237,10 @@ restart_prefix:
 					dyn_larlsl(false);
 					break; */
 
+				// hinting NOPs
+				case 0x19:case 0x1a:case 0x1b:case 0x1c:case 0x1d:case 0x1e:case 0x1f:
+					break;
+
 				case 0x20:dyn_mov_from_crx();break;
 				case 0x22:dyn_mov_to_crx();goto finish_block;
 
@@ -195,7 +248,7 @@ restart_prefix:
 				case 0x80:case 0x81:case 0x82:case 0x83:case 0x84:case 0x85:case 0x86:case 0x87:	
 				case 0x88:case 0x89:case 0x8a:case 0x8b:case 0x8c:case 0x8d:case 0x8e:case 0x8f:	
 					dyn_branched_exit((BranchTypes)(dual_code&0xf),
-						decode.big_op ? (Bit32s)decode_fetchd() : (Bit16s)decode_fetchw());
+						decode.big_op ? (int32_t)decode_fetchd() : (int16_t)decode_fetchw());
 					goto finish_block;
 
 				// conditional byte set instructions
@@ -266,12 +319,12 @@ restart_prefix:
 			break;
 
 		case 0x60:
-			if (decode.big_op) gen_call_function_raw((void *)&dynrec_pusha_dword);
-			else gen_call_function_raw((void *)&dynrec_pusha_word);
+			if (decode.big_op) gen_call_function_raw(dynrec_pusha_dword);
+			else gen_call_function_raw(dynrec_pusha_word);
 			break;
 		case 0x61:
-			if (decode.big_op) gen_call_function_raw((void *)&dynrec_popa_dword);
-			else gen_call_function_raw((void *)&dynrec_popa_word);
+			if (decode.big_op) gen_call_function_raw(dynrec_popa_dword);
+			else gen_call_function_raw(dynrec_popa_word);
 			break;
 
 //		case 0x62: BOUND missing
@@ -279,13 +332,18 @@ restart_prefix:
 
 		case 0x66:decode.big_op=!cpu.code.big;goto restart_prefix;
 		case 0x67:decode.big_addr=!cpu.code.big;goto restart_prefix;
+		case 0xf0:	// lock
+			if (CPU_ArchitectureType >= CPU_ARCHTYPE_80186 &&
+				!CPU_LockPrefixValid(decode.code, LockPrefixRead))
+				goto illegalopcode;
+			goto restart_prefix;
 
 		// 'push imm8/16/32'
 		case 0x68:
 			dyn_push_word_imm(decode.big_op ? decode_fetchd() :  decode_fetchw());
 			break;
 		case 0x6a:
-			dyn_push_byte_imm((Bit8s)decode_fetchb());
+			dyn_push_byte_imm((int8_t)decode_fetchb());
 			break;
 
 		// signed multiplication
@@ -297,7 +355,7 @@ restart_prefix:
 		// short conditional jumps
 		case 0x70:case 0x71:case 0x72:case 0x73:case 0x74:case 0x75:case 0x76:case 0x77:	
 		case 0x78:case 0x79:case 0x7a:case 0x7b:case 0x7c:case 0x7d:case 0x7e:case 0x7f:	
-			dyn_branched_exit((BranchTypes)(opcode&0xf),(Bit8s)decode_fetchb());	
+			dyn_branched_exit((BranchTypes)(opcode&0xf),(int8_t)decode_fetchb());	
 			goto finish_block;
 
 		// 'op []/reg8,imm8'
@@ -329,7 +387,7 @@ restart_prefix:
 		// load effective address
 		case 0x8d:
 			dyn_get_modrm();
-			if (GCC_UNLIKELY(decode.modrm.mod==3)) goto illegalopcode;
+			if (GCC_UNLIKELY(decode.modrm.mod==3)) goto illegalopcode;  // Direct register causes #UD exception
 			dyn_lea();
 			break;
 
@@ -340,8 +398,6 @@ restart_prefix:
 		case 0x8f:dyn_pop_ev();break;
 
 		case 0x90:	// nop
-		case 0x9b:	// wait
-		case 0xf0:	// lock
 			break;
 
 		case 0x91:case 0x92:case 0x93:case 0x94:case 0x95:case 0x96:case 0x97:
@@ -355,14 +411,23 @@ restart_prefix:
 
 		case 0x9a:dyn_call_far_imm();goto finish_block;
 
+		case 0x9b:	// wait
+			gen_call_function_raw(FPU_WaitException);
+			dyn_check_exception(FC_RETOP);
+#ifdef CPU_FPU
+			dyn_fpu_post_wait();
+#endif
+			break;
+
 		case 0x9c:	// pushf
 			AcquireFlags(FMASK_TEST);
-			gen_call_function_I((void *)&CPU_PUSHF,decode.big_op);
+			gen_call_function_I(CPU_PUSHF,decode.big_op);
 			dyn_check_exception(FC_RETOP);
 			break;
 		case 0x9d:	// popf
-			gen_call_function_I((void *)&CPU_POPF,decode.big_op);
+			gen_call_function_I(CPU_POPF,decode.big_op);
 			dyn_check_exception(FC_RETOP);
+			dyn_check_trapflag();
 			InvalidateFlags();
 			break;
 
@@ -409,7 +474,7 @@ restart_prefix:
 			dyn_mov_byte_imm(opcode&3,(opcode>>2)&1,decode_fetchb());
 			break;
 		case 0xb8:case 0xb9:case 0xba:case 0xbb:case 0xbc:case 0xbd:case 0xbe:case 0xbf:	
-			dyn_mov_word_imm(opcode&7);break;
+			dyn_mov_word_imm(opcode&7);
 			break;
 
 		// 'shiftop []/reg8,imm8/1/cl'
@@ -465,28 +530,60 @@ restart_prefix:
 #ifdef CPU_FPU
 		// floating point instructions
 		case 0xd8:
+			if (!enable_fpu) goto let_normal_core_handle_it;
+			dyn_fpu_pre_instruction();
 			dyn_fpu_esc0();
+			dyn_fpu_post_instruction((0 << 8) | (decode.modrm.mod << 6) |
+			                         (decode.modrm.reg << 3) | decode.modrm.rm);
 			break;
 		case 0xd9:
+			if (!enable_fpu) goto let_normal_core_handle_it;
+			dyn_fpu_pre_instruction();
 			dyn_fpu_esc1();
+			dyn_fpu_post_instruction((1 << 8) | (decode.modrm.mod << 6) |
+			                         (decode.modrm.reg << 3) | decode.modrm.rm);
 			break;
 		case 0xda:
+			if (!enable_fpu) goto let_normal_core_handle_it;
+			dyn_fpu_pre_instruction();
 			dyn_fpu_esc2();
+			dyn_fpu_post_instruction((2 << 8) | (decode.modrm.mod << 6) |
+			                         (decode.modrm.reg << 3) | decode.modrm.rm);
 			break;
 		case 0xdb:
+			if (!enable_fpu) goto let_normal_core_handle_it;
+			dyn_fpu_pre_instruction();
 			dyn_fpu_esc3();
+			dyn_fpu_post_instruction((3 << 8) | (decode.modrm.mod << 6) |
+			                         (decode.modrm.reg << 3) | decode.modrm.rm);
 			break;
 		case 0xdc:
+			if (!enable_fpu) goto let_normal_core_handle_it;
+			dyn_fpu_pre_instruction();
 			dyn_fpu_esc4();
+			dyn_fpu_post_instruction((4 << 8) | (decode.modrm.mod << 6) |
+			                         (decode.modrm.reg << 3) | decode.modrm.rm);
 			break;
 		case 0xdd:
+			if (!enable_fpu) goto let_normal_core_handle_it;
+			dyn_fpu_pre_instruction();
 			dyn_fpu_esc5();
+			dyn_fpu_post_instruction((5 << 8) | (decode.modrm.mod << 6) |
+			                         (decode.modrm.reg << 3) | decode.modrm.rm);
 			break;
 		case 0xde:
+			if (!enable_fpu) goto let_normal_core_handle_it;
+			dyn_fpu_pre_instruction();
 			dyn_fpu_esc6();
+			dyn_fpu_post_instruction((6 << 8) | (decode.modrm.mod << 6) |
+			                         (decode.modrm.reg << 3) | decode.modrm.rm);
 			break;
 		case 0xdf:
+			if (!enable_fpu) goto let_normal_core_handle_it;
+			dyn_fpu_pre_instruction();
 			dyn_fpu_esc7();
+			dyn_fpu_post_instruction((7 << 8) | (decode.modrm.mod << 6) |
+			                         (decode.modrm.reg << 3) | decode.modrm.rm);
 			break;
 #endif
 
@@ -519,7 +616,7 @@ restart_prefix:
 			goto finish_block;
 		// 'jmp near imm16/32'
 		case 0xe9:
-			dyn_exit_link(decode.big_op ? (Bit32s)decode_fetchd() : (Bit16s)decode_fetchw());
+			dyn_exit_link(decode.big_op ? (int32_t)decode_fetchd() : (int16_t)decode_fetchw());
 			goto finish_block;
 		// 'jmp far'
 		case 0xea:
@@ -527,7 +624,7 @@ restart_prefix:
 			goto finish_block;
 		// 'jmp short imm8'
 		case 0xeb:
-			dyn_exit_link((Bit8s)decode_fetchb());
+			dyn_exit_link((int8_t)decode_fetchb());
 			goto finish_block;
 
 
@@ -540,33 +637,33 @@ restart_prefix:
 			goto restart_prefix;
 
 		case 0xf5:		//CMC
-			gen_call_function_raw((void*)dynrec_cmc);
+			gen_call_function_raw(dynrec_cmc);
 			break;
 		case 0xf8:		//CLC
-			gen_call_function_raw((void*)dynrec_clc);
+			gen_call_function_raw(dynrec_clc);
 			break;
 		case 0xf9:		//STC
-			gen_call_function_raw((void*)dynrec_stc);
+			gen_call_function_raw(dynrec_stc);
 			break;
 
 		case 0xf6:dyn_grp3_eb();break;
 		case 0xf7:dyn_grp3_ev();break;
 
 		case 0xfa:		//CLI
-			gen_call_function_raw((void *)&CPU_CLI);
+			gen_call_function_raw(CPU_CLI);
 			dyn_check_exception(FC_RETOP);
 			break;
 		case 0xfb:		//STI
-			gen_call_function_raw((void *)&CPU_STI);
+			gen_call_function_raw(CPU_STI);
 			dyn_check_exception(FC_RETOP);
 			max_opcodes=1;		//Allow 1 extra opcode
 			break;
 
 		case 0xfc:		//CLD
-			gen_call_function_raw((void*)dynrec_cld);
+			gen_call_function_raw(dynrec_cld);
 			break;
 		case 0xfd:		//STD
-			gen_call_function_raw((void*)dynrec_std);
+			gen_call_function_raw(dynrec_std);
 			break;
 
 		case 0xfe:
@@ -585,6 +682,7 @@ restart_prefix:
 			}
 			break;
 
+		let_normal_core_handle_it:
 		default:
 #if DYN_LOG
 //			LOG_MSG("Dynrec unhandled opcode %X",opcode);
@@ -595,7 +693,7 @@ restart_prefix:
 	// link to next block because the maximum number of opcodes has been reached
 	dyn_set_eip_end();
 	dyn_reduce_cycles();
-	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlockDynRec,cache.start));
+	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlockDynRec,cache.xstart));
 	dyn_closeblock();
     goto finish_block;
 core_close_block:
@@ -614,8 +712,10 @@ finish_block:
 
 	// setup the correct end-address
 	decode.page.index--;
-	decode.active_block->page.end=(Bit16u)decode.page.index;
+	decode.active_block->page.end=(uint16_t)decode.page.index;
 //	LOG_MSG("Created block size %d start %d end %d",decode.block->cache.size,decode.block->page.start,decode.block->page.end);
+
+	cache_remap_rx();
 
 	return decode.block;
 }

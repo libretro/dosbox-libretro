@@ -1,5 +1,5 @@
  /*
- *  Copyright (C) 2002-2011  The DOSBox Team
+ *  Copyright (C) 2002-2021  The DOSBox Team
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -11,9 +11,9 @@
  *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  *  GNU General Public License for more details.
  *
- *  You should have received a copy of the GNU General Public License
- *  along with this program; if not, write to the Free Software
- *  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
+ *  You should have received a copy of the GNU General Public License along
+ *  with this program; if not, write to the Free Software Foundation, Inc.,
+ *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
 
@@ -21,20 +21,18 @@
 #define DOSBOX_VOODOO_VOGL_H
 
 #include "SDL.h"
-#ifndef _WIN32
-#define GL_ARB_multitexture
-	#include <GL/gl.h>
-	#undef GL_ARB_multitexture
-	#include "config.h"
-	typedef Bit32s INT32;
-#endif
 #include "SDL_opengl.h"
 
 
 /* opengl extensions */
-extern PFNGLACTIVETEXTUREARBPROC glActiveTextureARB;
-extern PFNGLMULTITEXCOORD4FARBPROC glMultiTexCoord4fARB;
-extern PFNGLMULTITEXCOORD4FVARBPROC glMultiTexCoord4fvARB;
+#ifdef WIN32
+extern PFNGLACTIVETEXTUREARBPROC __glActiveTextureARB;
+extern PFNGLMULTITEXCOORD4FARBPROC __glMultiTexCoord4fARB;
+extern PFNGLMULTITEXCOORD4FVARBPROC __glMultiTexCoord4fvARB;
+# define glMultiTexCoord4fv __glMultiTexCoord4fvARB
+# define glActiveTexture __glActiveTextureARB
+#endif
+
 extern PFNGLCREATESHADEROBJECTARBPROC glCreateShaderObjectARB;
 extern PFNGLSHADERSOURCEARBPROC glShaderSourceARB;
 extern PFNGLCOMPILESHADERARBPROC glCompileShaderARB;
@@ -42,7 +40,6 @@ extern PFNGLCREATEPROGRAMOBJECTARBPROC glCreateProgramObjectARB;
 extern PFNGLATTACHOBJECTARBPROC glAttachObjectARB;
 extern PFNGLLINKPROGRAMARBPROC glLinkProgramARB;
 extern PFNGLUSEPROGRAMOBJECTARBPROC glUseProgramObjectARB;
-extern PFNGLDELETEPROGRAMPROC glDeleteProgram;
 extern PFNGLUNIFORM1IARBPROC glUniform1iARB;
 extern PFNGLUNIFORM1FARBPROC glUniform1fARB;
 extern PFNGLUNIFORM2FARBPROC glUniform2fARB;
@@ -53,10 +50,10 @@ extern PFNGLDETACHOBJECTARBPROC glDetachObjectARB;
 extern PFNGLDELETEOBJECTARBPROC glDeleteObjectARB;
 extern PFNGLGETOBJECTPARAMETERIVARBPROC glGetObjectParameterivARB;
 extern PFNGLGETINFOLOGARBPROC glGetInfoLogARB;
-extern PFNGLBLENDFUNCSEPARATEPROC glBlendFuncSeparate;
-extern PFNGLGENERATEMIPMAPEXTPROC glGenerateMipmap;
+extern PFNGLBLENDFUNCSEPARATEEXTPROC glBlendFuncSeparateExt;
+extern PFNGLGENERATEMIPMAPEXTPROC glGenerateMipmapExt;
 extern PFNGLGETATTRIBLOCATIONARBPROC glGetAttribLocationARB;
-extern PFNGLVERTEXATTRIB1FPROC glVertexAttrib1fARB;
+extern PFNGLVERTEXATTRIB1FARBPROC glVertexAttrib1fARB;
 
 
 #define VOGL_ATLEAST_V20			0x00000001
@@ -110,14 +107,14 @@ void VOGL_Reset(void);
 
 bool VOGL_Initialize(void);
 
-bool VOGL_CheckFeature(Bit32u feat);
-void VOGL_FlagFeature(Bit32u feat);
+bool VOGL_CheckFeature(uint32_t feat);
+void VOGL_FlagFeature(uint32_t feat);
 
 void VOGL_BeginMode(INT32 new_mode);
 void VOGL_ClearBeginMode(void);
 
-void VOGL_SetDepthMode(Bit32s mode, Bit32s func);
-void VOGL_SetAlphaMode(Bit32s enabled_mode,GLuint src_rgb_fac,GLuint dst_rgb_fac,
+void VOGL_SetDepthMode(int32_t mode, int32_t func);
+void VOGL_SetAlphaMode(int32_t enabled_mode,GLuint src_rgb_fac,GLuint dst_rgb_fac,
 											GLuint src_alpha_fac,GLuint dst_alpha_fac);
 
 void VOGL_SetDepthMaskMode(bool masked);

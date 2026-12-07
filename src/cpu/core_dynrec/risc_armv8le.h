@@ -24,13 +24,16 @@
 // some configuring defines that specify the capabilities of this architecture
 // or aspects of the recompiling
 
-// protect FC_ADDR over function calls if necessaray
+// protect FC_ADDR over function calls if necessary
 // #define DRC_PROTECT_ADDR_REG
 
 // try to use non-flags generating functions if possible
 #define DRC_FLAGS_INVALIDATION
 // try to replace _simple functions by code
 #define DRC_FLAGS_INVALIDATION_DCODE
+
+// type with the same size as a pointer
+#define DRC_PTR_SIZE_IM uint64_t
 
 // calling convention modifier
 #define DRC_CALL_CONV	/* nothing */
@@ -42,7 +45,7 @@
 #define DRC_USE_SEGS_ADDR
 
 // register mapping
-typedef Bit8u HostReg;
+typedef uint8_t HostReg;
 
 // registers
 #define HOST_r0		 0
@@ -345,7 +348,7 @@ static void gen_mov_regs(HostReg reg_dst,HostReg reg_src) {
 }
 
 // move a 32bit constant value into dest_reg
-static void gen_mov_dword_to_reg_imm(HostReg dest_reg,Bit32u imm) {
+static void gen_mov_dword_to_reg_imm(HostReg dest_reg,uint32_t imm) {
 	if ( (imm & 0xffff0000) == 0 ) {
 		cache_addd( MOVZ(dest_reg, imm, 0) );               // movz dest_reg, #imm
 	} else if ( (imm & 0x0000ffff) == 0 ) {
@@ -361,7 +364,7 @@ static void gen_mov_dword_to_reg_imm(HostReg dest_reg,Bit32u imm) {
 }
 
 // helper function
-static bool gen_mov_memval_to_reg_helper(HostReg dest_reg, Bit64u data, Bitu size, HostReg addr_reg, Bit64u addr_data) {
+static bool gen_mov_memval_to_reg_helper(HostReg dest_reg, uint64_t data, Bitu size, HostReg addr_reg, uint64_t addr_data) {
 	switch (size) {
 		case 8:
 			if (((data & 7) == 0) && (data >= addr_data) && (data < addr_data + 32768)) {
@@ -406,14 +409,14 @@ static bool gen_mov_memval_to_reg_helper(HostReg dest_reg, Bit64u data, Bitu siz
 
 // helper function
 static bool gen_mov_memval_to_reg(HostReg dest_reg, void *data, Bitu size) {
-	if (gen_mov_memval_to_reg_helper(dest_reg, (Bit64u)data, size, FC_REGS_ADDR, (Bit64u)&cpu_regs)) return true;
-	if (gen_mov_memval_to_reg_helper(dest_reg, (Bit64u)data, size, readdata_addr, (Bit64u)&core_dynrec.readdata)) return true;
-	if (gen_mov_memval_to_reg_helper(dest_reg, (Bit64u)data, size, FC_SEGS_ADDR, (Bit64u)&Segs)) return true;
+	if (gen_mov_memval_to_reg_helper(dest_reg, (uint64_t)data, size, FC_REGS_ADDR, (uint64_t)&cpu_regs)) return true;
+	if (gen_mov_memval_to_reg_helper(dest_reg, (uint64_t)data, size, readdata_addr, (uint64_t)&core_dynrec.readdata)) return true;
+	if (gen_mov_memval_to_reg_helper(dest_reg, (uint64_t)data, size, FC_SEGS_ADDR, (uint64_t)&Segs)) return true;
 	return false;
 }
 
 // helper function - move a 64bit constant value into dest_reg
-static void gen_mov_qword_to_reg_imm(HostReg dest_reg,Bit64u imm) {
+static void gen_mov_qword_to_reg_imm(HostReg dest_reg,uint64_t imm) {
 	bool isfirst = true;
 
 	if ( (imm & 0xffff) != 0 ) {
@@ -451,6 +454,7 @@ static void gen_mov_qword_to_reg_imm(HostReg dest_reg,Bit64u imm) {
 
 // helper function for gen_mov_word_to_reg
 static void gen_mov_word_to_reg_helper(HostReg dest_reg,void* data,bool dword,HostReg data_reg) {
+	(void)data;
 	if (dword) {
 		cache_addd( LDR_IMM(dest_reg, data_reg, 0) );       // ldr dest_reg, [data_reg]
 	} else {
@@ -462,19 +466,19 @@ static void gen_mov_word_to_reg_helper(HostReg dest_reg,void* data,bool dword,Ho
 // 16bit moves may destroy the upper 16bit of the destination register
 static void gen_mov_word_to_reg(HostReg dest_reg,void* data,bool dword) {
 	if (!gen_mov_memval_to_reg(dest_reg, data, (dword)?4:2)) {
-		gen_mov_qword_to_reg_imm(temp1, (Bit64u)data);
+		gen_mov_qword_to_reg_imm(temp1, (uint64_t)data);
 		gen_mov_word_to_reg_helper(dest_reg, data, dword, temp1);
 	}
 }
 
 // move a 16bit constant value into dest_reg
 // the upper 16bit of the destination register may be destroyed
-static void INLINE gen_mov_word_to_reg_imm(HostReg dest_reg,Bit16u imm) {
+static void INLINE gen_mov_word_to_reg_imm(HostReg dest_reg,uint16_t imm) {
 	cache_addd( MOVZ(dest_reg, imm, 0) );   // movz dest_reg, #imm
 }
 
 // helper function
-static bool gen_mov_memval_from_reg_helper(HostReg src_reg, Bit64u data, Bitu size, HostReg addr_reg, Bit64u addr_data) {
+static bool gen_mov_memval_from_reg_helper(HostReg src_reg, uint64_t data, Bitu size, HostReg addr_reg, uint64_t addr_data) {
 	switch (size) {
 		case 8:
 			if (((data & 7) == 0) && (data >= addr_data) && (data < addr_data + 32768)) {
@@ -519,14 +523,15 @@ static bool gen_mov_memval_from_reg_helper(HostReg src_reg, Bit64u data, Bitu si
 
 // helper function
 static bool gen_mov_memval_from_reg(HostReg src_reg, void *dest, Bitu size) {
-	if (gen_mov_memval_from_reg_helper(src_reg, (Bit64u)dest, size, FC_REGS_ADDR, (Bit64u)&cpu_regs)) return true;
-	if (gen_mov_memval_from_reg_helper(src_reg, (Bit64u)dest, size, readdata_addr, (Bit64u)&core_dynrec.readdata)) return true;
-	if (gen_mov_memval_from_reg_helper(src_reg, (Bit64u)dest, size, FC_SEGS_ADDR, (Bit64u)&Segs)) return true;
+	if (gen_mov_memval_from_reg_helper(src_reg, (uint64_t)dest, size, FC_REGS_ADDR, (uint64_t)&cpu_regs)) return true;
+	if (gen_mov_memval_from_reg_helper(src_reg, (uint64_t)dest, size, readdata_addr, (uint64_t)&core_dynrec.readdata)) return true;
+	if (gen_mov_memval_from_reg_helper(src_reg, (uint64_t)dest, size, FC_SEGS_ADDR, (uint64_t)&Segs)) return true;
 	return false;
 }
 
 // helper function for gen_mov_word_from_reg
 static void gen_mov_word_from_reg_helper(HostReg src_reg,void* dest,bool dword, HostReg data_reg) {
+	(void)dest;
 	if (dword) {
 		cache_addd( STR_IMM(src_reg, data_reg, 0) );        // str src_reg, [data_reg]
 	} else {
@@ -537,7 +542,7 @@ static void gen_mov_word_from_reg_helper(HostReg src_reg,void* dest,bool dword, 
 // move 32bit (dword==true) or 16bit (dword==false) of a register into memory
 static void gen_mov_word_from_reg(HostReg src_reg,void* dest,bool dword) {
 	if (!gen_mov_memval_from_reg(src_reg, dest, (dword)?4:2)) {
-		gen_mov_qword_to_reg_imm(temp1, (Bit64u)dest);
+		gen_mov_qword_to_reg_imm(temp1, (uint64_t)dest);
 		gen_mov_word_from_reg_helper(src_reg, dest, dword, temp1);
 	}
 }
@@ -548,7 +553,7 @@ static void gen_mov_word_from_reg(HostReg src_reg,void* dest,bool dword) {
 // registers might not be directly byte-accessible on some architectures
 static void gen_mov_byte_to_reg_low(HostReg dest_reg,void* data) {
 	if (!gen_mov_memval_to_reg(dest_reg, data, 1)) {
-		gen_mov_qword_to_reg_imm(temp1, (Bit64u)data);
+		gen_mov_qword_to_reg_imm(temp1, (uint64_t)data);
 		cache_addd( LDRB_IMM(dest_reg, temp1, 0) );     // ldrb dest_reg, [temp1]
 	}
 }
@@ -565,7 +570,7 @@ static void INLINE gen_mov_byte_to_reg_low_canuseword(HostReg dest_reg,void* dat
 // the upper 24bit of the destination register can be destroyed
 // this function does not use FC_OP1/FC_OP2 as dest_reg as these
 // registers might not be directly byte-accessible on some architectures
-static void gen_mov_byte_to_reg_low_imm(HostReg dest_reg,Bit8u imm) {
+static void gen_mov_byte_to_reg_low_imm(HostReg dest_reg,uint8_t imm) {
 	cache_addd( MOVZ(dest_reg, imm, 0) );   // movz dest_reg, #imm
 }
 
@@ -573,14 +578,14 @@ static void gen_mov_byte_to_reg_low_imm(HostReg dest_reg,Bit8u imm) {
 // the upper 24bit of the destination register can be destroyed
 // this function can use FC_OP1/FC_OP2 as dest_reg which are
 // not directly byte-accessible on some architectures
-static void INLINE gen_mov_byte_to_reg_low_imm_canuseword(HostReg dest_reg,Bit8u imm) {
+static void INLINE gen_mov_byte_to_reg_low_imm_canuseword(HostReg dest_reg,uint8_t imm) {
 	gen_mov_byte_to_reg_low_imm(dest_reg, imm);
 }
 
 // move the lowest 8bit of a register into memory
 static void gen_mov_byte_from_reg_low(HostReg src_reg,void* dest) {
 	if (!gen_mov_memval_from_reg(src_reg, dest, 1)) {
-		gen_mov_qword_to_reg_imm(temp1, (Bit64u)dest);
+		gen_mov_qword_to_reg_imm(temp1, (uint64_t)dest);
 		cache_addd( STRB_IMM(src_reg, temp1, 0) );      // strb src_reg, [temp1]
 	}
 }
@@ -614,12 +619,12 @@ static void gen_add(HostReg reg,void* op) {
 }
 
 // add a 32bit constant value to a full register
-static void gen_add_imm(HostReg reg,Bit32u imm) {
-	Bit32u imm2;
+static void gen_add_imm(HostReg reg,uint32_t imm) {
+	uint32_t imm2;
 
 	if(!imm) return;
 
-	imm2 = (Bit32u) (-((Bit32s)imm));
+	imm2 = (uint32_t) (-((int32_t)imm));
 
 	if (imm < 4096) {
 		cache_addd( ADD_IMM(reg, reg, imm, 0) );            // add reg, reg, #imm
@@ -639,8 +644,8 @@ static void gen_add_imm(HostReg reg,Bit32u imm) {
 }
 
 // and a 32bit constant value with a full register
-static void gen_and_imm(HostReg reg,Bit32u imm) {
-	Bit32u imm2, scale;
+static void gen_and_imm(HostReg reg,uint32_t imm) {
+	uint32_t imm2;
 
 	imm2 = ~imm;
 	if(!imm2) return;
@@ -659,29 +664,34 @@ static void gen_and_imm(HostReg reg,Bit32u imm) {
 	}
 }
 
+// shift right a register by an 8-bit constant
+static void gen_shr_imm(HostReg reg,uint8_t imm) {
+    cache_addd( LSR64_IMM(reg, reg, imm) );
+}
+
 
 // move a 32bit constant value into memory
-static void gen_mov_direct_dword(void* dest,Bit32u imm) {
+static void gen_mov_direct_dword(void* dest,uint32_t imm) {
 	gen_mov_dword_to_reg_imm(temp3, imm);
 	gen_mov_word_from_reg(temp3, dest, 1);
 }
 
 // move an address into memory
-static void INLINE gen_mov_direct_ptr(void* dest,Bitu imm) {
+static void INLINE gen_mov_direct_ptr(void* dest,DRC_PTR_SIZE_IM imm) {
 	gen_mov_qword_to_reg_imm(temp3, imm);
 	if (!gen_mov_memval_from_reg(temp3, dest, 8)) {
-		gen_mov_qword_to_reg_imm(temp1, (Bit64u)dest);
+		gen_mov_qword_to_reg_imm(temp1, (uint64_t)dest);
 		cache_addd( STR64_IMM(temp3, temp1, 0) );       // str temp3, [temp1]
 	}
 }
 
 // add a 32bit (dword==true) or 16bit (dword==false) constant value to a memory value
-static void gen_add_direct_word(void* dest,Bit32u imm,bool dword) {
+static void gen_add_direct_word(void* dest,uint32_t imm,bool dword) {
 	if (!dword) imm &= 0xffff;
 	if(!imm) return;
 
 	if (!gen_mov_memval_to_reg(temp3, dest, (dword)?4:2)) {
-		gen_mov_qword_to_reg_imm(temp1, (Bit64u)dest);
+		gen_mov_qword_to_reg_imm(temp1, (uint64_t)dest);
 		gen_mov_word_to_reg_helper(temp3, dest, dword, temp1);
 	}
 	gen_add_imm(temp3, imm);
@@ -691,23 +701,23 @@ static void gen_add_direct_word(void* dest,Bit32u imm,bool dword) {
 }
 
 // add an 8bit constant value to a dword memory value
-static void gen_add_direct_byte(void* dest,Bit8s imm) {
-	gen_add_direct_word(dest, (Bit32s)imm, 1);
+static void gen_add_direct_byte(void* dest,int8_t imm) {
+	gen_add_direct_word(dest, (int32_t)imm, 1);
 }
 
 // subtract a 32bit (dword==true) or 16bit (dword==false) constant value from a memory value
-static void gen_sub_direct_word(void* dest,Bit32u imm,bool dword) {
-	Bit32u imm2;
+static void gen_sub_direct_word(void* dest,uint32_t imm,bool dword) {
+	uint32_t imm2;
 
 	if (!dword) imm &= 0xffff;
 	if(!imm) return;
 
 	if (!gen_mov_memval_to_reg(temp3, dest, (dword)?4:2)) {
-		gen_mov_qword_to_reg_imm(temp1, (Bit64u)dest);
+		gen_mov_qword_to_reg_imm(temp1, (uint64_t)dest);
 		gen_mov_word_to_reg_helper(temp3, dest, dword, temp1);
 	}
 
-	imm2 = (Bit32u) (-((Bit32s)imm));
+	imm2 = (uint32_t) (-((int32_t)imm));
 
 	if (imm < 4096) {
 		cache_addd( SUB_IMM(temp3, temp3, imm, 0) );            // sub temp3, temp3, #imm
@@ -731,8 +741,8 @@ static void gen_sub_direct_word(void* dest,Bit32u imm,bool dword) {
 }
 
 // subtract an 8bit constant value from a dword memory value
-static void gen_sub_direct_byte(void* dest,Bit8s imm) {
-	gen_sub_direct_word(dest, (Bit32s)imm, 1);
+static void gen_sub_direct_byte(void* dest,int8_t imm) {
+	gen_sub_direct_word(dest, (int32_t)imm, 1);
 }
 
 // effective address calculation, destination is dest_reg
@@ -754,19 +764,22 @@ static INLINE void gen_lea(HostReg dest_reg,Bitu scale,Bits imm) {
 }
 
 // generate a call to a parameterless function
-static void INLINE gen_call_function_raw(void * func) {
-	cache_addd( MOVZ64(temp1, ((Bit64u)func) & 0xffff, 0) );            // movz dest_reg, #(func & 0xffff)
-	cache_addd( MOVK64(temp1, (((Bit64u)func) >> 16) & 0xffff, 16) );   // movk dest_reg, #((func >> 16) & 0xffff), lsl #16
-	cache_addd( MOVK64(temp1, (((Bit64u)func) >> 32) & 0xffff, 32) );   // movk dest_reg, #((func >> 32) & 0xffff), lsl #32
-	cache_addd( MOVK64(temp1, (((Bit64u)func) >> 48) & 0xffff, 48) );   // movk dest_reg, #((func >> 48) & 0xffff), lsl #48
-	cache_addd( BLR_REG(temp1) );      // blr temp1
+template <typename T> static void INLINE gen_call_function_raw(const T func) {
+    cache_addd( MOVZ64(temp1, ((uint64_t)func) & 0xffff, 0) );            // movz dest_reg, #(func & 0xffff)
+    cache_addd( MOVK64(temp1, (((uint64_t)func) >> 16) & 0xffff, 16) );   // movk dest_reg, #((func >> 16) & 0xffff), lsl #16
+    cache_addd( MOVK64(temp1, (((uint64_t)func) >> 32) & 0xffff, 32) );   // movk dest_reg, #((func >> 32) & 0xffff), lsl #32
+    cache_addd( MOVK64(temp1, (((uint64_t)func) >> 48) & 0xffff, 48) );   // movk dest_reg, #((func >> 48) & 0xffff), lsl #48
+    cache_addd( BLR_REG(temp1) );      // blr temp1
 }
 
 // generate a call to a function with paramcount parameters
 // note: the parameters are loaded in the architecture specific way
 // using the gen_load_param_ functions below
-static INLINE const Bit8u* gen_call_function_setup(void * func,Bitu paramcount,bool fastcall=false) {
-	const Bit8u* proc_addr = cache.pos;
+template <typename T> static DRC_PTR_SIZE_IM INLINE gen_call_function_setup(const T func,Bitu paramcount,bool fastcall=false) {
+	(void)paramcount;
+	(void)fastcall;
+
+    DRC_PTR_SIZE_IM proc_addr = (DRC_PTR_SIZE_IM)cache.pos;
 	gen_call_function_raw(func);
 	return proc_addr;
 }
@@ -777,7 +790,7 @@ static void INLINE gen_load_param_imm(Bitu imm,Bitu param) {
 }
 
 // load an address as param'th function parameter
-static void INLINE gen_load_param_addr(Bitu addr,Bitu param) {
+static void INLINE gen_load_param_addr(DRC_PTR_SIZE_IM addr,Bitu param) {
 	gen_mov_qword_to_reg_imm(param, addr);
 }
 
@@ -794,7 +807,7 @@ static void INLINE gen_load_param_mem(Bitu mem,Bitu param) {
 // jump to an address pointed at by ptr, offset is in imm
 static void gen_jmp_ptr(void * ptr,Bits imm=0) {
 	if (!gen_mov_memval_to_reg(temp3, ptr, 8)) {
-		gen_mov_qword_to_reg_imm(temp1, (Bit64u)ptr);
+		gen_mov_qword_to_reg_imm(temp1, (uint64_t)ptr);
 		cache_addd( LDR64_IMM(temp3, temp1, 0) );     // ldr temp3, [temp1]
 	}
 
@@ -812,44 +825,42 @@ static void gen_jmp_ptr(void * ptr,Bits imm=0) {
 
 // short conditional jump (+-127 bytes) if register is zero
 // the destination is set by gen_fill_branch() later
-static const Bit8u* gen_create_branch_on_zero(HostReg reg,bool dword) {
+static DRC_PTR_SIZE_IM gen_create_branch_on_zero(HostReg reg,bool dword) {
 	if (dword) {
 		cache_addd( CBZ_FWD(reg, 0) );      // cbz reg, j
 	} else {
 		cache_addd( UXTH(temp1, reg) );     // uxth temp1, reg
 		cache_addd( CBZ_FWD(temp1, 0) );    // cbz temp1, j
 	}
-	return (cache.pos-4);
+	return ((DRC_PTR_SIZE_IM)cache.pos-4);
 }
 
 // short conditional jump (+-127 bytes) if register is nonzero
 // the destination is set by gen_fill_branch() later
-static const Bit8u* gen_create_branch_on_nonzero(HostReg reg,bool dword) {
+static DRC_PTR_SIZE_IM gen_create_branch_on_nonzero(HostReg reg,bool dword) {
 	if (dword) {
 		cache_addd( CBNZ_FWD(reg, 0) );     // cbnz reg, j
 	} else {
 		cache_addd( UXTH(temp1, reg) );     // uxth temp1, reg
 		cache_addd( CBNZ_FWD(temp1, 0) );   // cbnz temp1, j
 	}
-	return (cache.pos-4);
+	return ((DRC_PTR_SIZE_IM)cache.pos-4);
 }
 
 // calculate relative offset and fill it into the location pointed to by data
-static void INLINE gen_fill_branch(const Bit8u* data) {
+static void INLINE gen_fill_branch(DRC_PTR_SIZE_IM data) {
 #if C_DEBUG
-	Bits len=cache.pos-data;
+	Bits len=(uint64_t)cache.pos-data;
 	if (len<0) len=-len;
-	if (len>=0x00100000) LOG_MSG("Big jump %d",len);
+	if (len>=0x00100000) LOG_MSG("Big jump %d",(int)len);
 #endif
-	Bit32u offset = (Bit32u)(cache.pos-data) << 3;
-	cache_addw(((Bit16u)offset&~0x1f)|(data[0]&0x1f),data);
-	cache_addb((Bit8u)(offset>>16),data+2);
+	*(uint32_t*)data=( (*(uint32_t*)data) & 0xff00001f ) | ( ( ((uint64_t)cache.pos - data) << 3 ) & 0x00ffffe0 );
 }
 
 // conditional jump if register is nonzero
 // for isdword==true the 32bit of the register are tested
 // for isdword==false the lowest 8bit of the register are tested
-static const Bit8u* gen_create_branch_long_nonzero(HostReg reg,bool isdword) {
+static DRC_PTR_SIZE_IM gen_create_branch_long_nonzero(HostReg reg,bool isdword) {
 	if (isdword) {
 		cache_addd( CBZ_FWD(reg, 8) );      // cbz reg, pc+8    // skip next instruction
 	} else {
@@ -857,26 +868,25 @@ static const Bit8u* gen_create_branch_long_nonzero(HostReg reg,bool isdword) {
 		cache_addd( CBZ_FWD(temp1, 8) );    // cbz temp1, pc+8  // skip next instruction
 	}
 	cache_addd( B_FWD(0) );         // b j
-	return (cache.pos-4);
+	return ((DRC_PTR_SIZE_IM)cache.pos-4);
 }
 
 // compare 32bit-register against zero and jump if value less/equal than zero
-static const Bit8u* gen_create_branch_long_leqzero(HostReg reg) {
+static DRC_PTR_SIZE_IM gen_create_branch_long_leqzero(HostReg reg) {
 	cache_addd( CMP_IMM(reg, 0, 0) );       // cmp reg, #0
 	cache_addd( BGT_FWD(8) );               // bgt pc+8 // skip next instruction
 	cache_addd( B_FWD(0) );                 // b j
-	return (cache.pos-4);
+	return ((DRC_PTR_SIZE_IM)cache.pos-4);
 }
 
 // calculate long relative offset and fill it into the location pointed to by data
-static void INLINE gen_fill_branch_long(const Bit8u* data) {
+static void INLINE gen_fill_branch_long(DRC_PTR_SIZE_IM data) {
 	// optimize for shorter branches ?
-	Bit32u offset = (Bit32u)(cache.pos-data) >> 2;
-	cache_addd(((data[3]<<24)&~0x03ffffff)|(offset&0x03ffffff),data);
+	*(uint32_t*)data=( (*(uint32_t*)data) & 0xfc000000 ) | ( ( ((uint64_t)cache.pos - data) >> 2 ) & 0x03ffffff );
 }
 
 static void gen_run_code(void) {
-	const Bit8u *pos1, *pos2, *pos3;
+	uint8_t *pos1, *pos2, *pos3;
 
 	cache_addd( 0xa9bd7bfd );                                           // stp fp, lr, [sp, #-48]!
 	cache_addd( 0x910003fd );                                           // mov fp, sp
@@ -897,14 +907,14 @@ static void gen_run_code(void) {
 		cache.pos = cache.pos + (32 - (((Bitu)cache.pos) & 0x1f));
 	}
 
-	cache_addd(LDR64_PC(FC_SEGS_ADDR, cache.pos - pos1),pos1);   // ldr FC_SEGS_ADDR, [pc, #(&Segs)]
-	cache_addq((Bit64u)&Segs);                      // address of "Segs"
+	*(uint32_t *)pos1 = LDR64_PC(FC_SEGS_ADDR, cache.pos - pos1);   // ldr FC_SEGS_ADDR, [pc, #(&Segs)]
+	cache_addq((uint64_t)&Segs);                      // address of "Segs"
 
-	cache_addd(LDR64_PC(FC_REGS_ADDR, cache.pos - pos2),pos2);   // ldr FC_REGS_ADDR, [pc, #(&cpu_regs)]
-	cache_addq((Bit64u)&cpu_regs);                  // address of "cpu_regs"
+	*(uint32_t *)pos2 = LDR64_PC(FC_REGS_ADDR, cache.pos - pos2);   // ldr FC_REGS_ADDR, [pc, #(&cpu_regs)]
+	cache_addq((uint64_t)&cpu_regs);                  // address of "cpu_regs"
 
-	cache_addd(LDR64_PC(readdata_addr, cache.pos - pos3),pos3);  // ldr readdata_addr, [pc, #(&core_dynrec.readdata)]
-	cache_addq((Bit64u)&core_dynrec.readdata);      // address of "core_dynrec.readdata"
+	*(uint32_t *)pos3 = LDR64_PC(readdata_addr, cache.pos - pos3);  // ldr readdata_addr, [pc, #(&core_dynrec.readdata)]
+	cache_addq((uint64_t)&core_dynrec.readdata);      // address of "core_dynrec.readdata"
 
 	// align cache.pos to 32 bytes
 	if ((((Bitu)cache.pos) & 0x1f) != 0) {
@@ -924,54 +934,54 @@ static void gen_return_function(void) {
 
 // called when a call to a function can be replaced by a
 // call to a simpler function
-static void gen_fill_function_ptr(const Bit8u * pos,void* fct_ptr,Bitu flags_type) {
+static void gen_fill_function_ptr(uint8_t * pos,void* fct_ptr,Bitu flags_type) {
 #ifdef DRC_FLAGS_INVALIDATION_DCODE
 	// try to avoid function calls but rather directly fill in code
 	switch (flags_type) {
 		case t_ADDb:
 		case t_ADDw:
 		case t_ADDd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(ADD_REG_LSL_IMM(FC_RETOP, HOST_w0, HOST_w1, 0),pos+8);	// add FC_RETOP, w0, w1
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=ADD_REG_LSL_IMM(FC_RETOP, HOST_w0, HOST_w1, 0);	// add FC_RETOP, w0, w1
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_ORb:
 		case t_ORw:
 		case t_ORd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(ORR_REG_LSL_IMM(FC_RETOP, HOST_w0, HOST_w1, 0),pos+8);	// orr FC_RETOP, w0, w1
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=ORR_REG_LSL_IMM(FC_RETOP, HOST_w0, HOST_w1, 0);	// orr FC_RETOP, w0, w1
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_ANDb:
 		case t_ANDw:
 		case t_ANDd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(AND_REG_LSL_IMM(FC_RETOP, HOST_w0, HOST_w1, 0),pos+8);	// and FC_RETOP, w0, w1
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=AND_REG_LSL_IMM(FC_RETOP, HOST_w0, HOST_w1, 0);	// and FC_RETOP, w0, w1
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_SUBb:
 		case t_SUBw:
 		case t_SUBd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(SUB_REG_LSL_IMM(FC_RETOP, HOST_w0, HOST_w1, 0),pos+8);	// sub FC_RETOP, w0, w1
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=SUB_REG_LSL_IMM(FC_RETOP, HOST_w0, HOST_w1, 0);	// sub FC_RETOP, w0, w1
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_XORb:
 		case t_XORw:
 		case t_XORd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(EOR_REG_LSL_IMM(FC_RETOP, HOST_w0, HOST_w1, 0),pos+8);	// eor FC_RETOP, w0, w1
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=EOR_REG_LSL_IMM(FC_RETOP, HOST_w0, HOST_w1, 0);	// eor FC_RETOP, w0, w1
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_CMPb:
 		case t_CMPw:
@@ -979,201 +989,169 @@ static void gen_fill_function_ptr(const Bit8u * pos,void* fct_ptr,Bitu flags_typ
 		case t_TESTb:
 		case t_TESTw:
 		case t_TESTd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(NOP,pos+8);				// nop
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=NOP;				// nop
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_INCb:
 		case t_INCw:
 		case t_INCd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(ADD_IMM(FC_RETOP, HOST_w0, 1, 0),pos+8);	// add FC_RETOP, w0, #1
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=ADD_IMM(FC_RETOP, HOST_w0, 1, 0);	// add FC_RETOP, w0, #1
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_DECb:
 		case t_DECw:
 		case t_DECd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(SUB_IMM(FC_RETOP, HOST_w0, 1, 0),pos+8);	// sub FC_RETOP, w0, #1
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=SUB_IMM(FC_RETOP, HOST_w0, 1, 0);	// sub FC_RETOP, w0, #1
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_SHLb:
 		case t_SHLw:
 		case t_SHLd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(LSLV(FC_RETOP, HOST_w0, HOST_w1),pos+8);	// lslv FC_RETOP, w0, w1
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=LSLV(FC_RETOP, HOST_w0, HOST_w1);	// lslv FC_RETOP, w0, w1
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_SHRb:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(UXTB(FC_RETOP, HOST_w0),pos+4);				// uxtb FC_RETOP, w0
-			cache_addd(NOP,pos+8);				// nop
-			cache_addd(LSRV(FC_RETOP, FC_RETOP, HOST_w1),pos+12);	// lsrv FC_RETOP, FC_RETOP, w1
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=UXTB(FC_RETOP, HOST_w0);				// uxtb FC_RETOP, w0
+			*(uint32_t*)(pos+8)=NOP;				// nop
+			*(uint32_t*)(pos+12)=LSRV(FC_RETOP, FC_RETOP, HOST_w1);	// lsrv FC_RETOP, FC_RETOP, w1
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_SHRw:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(UXTH(FC_RETOP, HOST_w0),pos+4);				// uxth FC_RETOP, w0
-			cache_addd(NOP,pos+8);				// nop
-			cache_addd(LSRV(FC_RETOP, FC_RETOP, HOST_w1),pos+12);	// lsrv FC_RETOP, FC_RETOP, w1
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=UXTH(FC_RETOP, HOST_w0);				// uxth FC_RETOP, w0
+			*(uint32_t*)(pos+8)=NOP;				// nop
+			*(uint32_t*)(pos+12)=LSRV(FC_RETOP, FC_RETOP, HOST_w1);	// lsrv FC_RETOP, FC_RETOP, w1
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_SHRd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(LSRV(FC_RETOP, HOST_w0, HOST_w1),pos+8);	// lsrv FC_RETOP, w0, w1
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=LSRV(FC_RETOP, HOST_w0, HOST_w1);	// lsrv FC_RETOP, w0, w1
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_SARb:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(SXTB(FC_RETOP, HOST_w0),pos+4);				// sxtb FC_RETOP, w0
-			cache_addd(NOP,pos+8);				// nop
-			cache_addd(ASRV(FC_RETOP, FC_RETOP, HOST_w1),pos+12);	// asrv FC_RETOP, FC_RETOP, w1
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=SXTB(FC_RETOP, HOST_w0);				// sxtb FC_RETOP, w0
+			*(uint32_t*)(pos+8)=NOP;				// nop
+			*(uint32_t*)(pos+12)=ASRV(FC_RETOP, FC_RETOP, HOST_w1);	// asrv FC_RETOP, FC_RETOP, w1
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_SARw:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(SXTH(FC_RETOP, HOST_w0),pos+4);				// sxth FC_RETOP, w0
-			cache_addd(NOP,pos+8);				// nop
-			cache_addd(ASRV(FC_RETOP, FC_RETOP, HOST_w1),pos+12);	// asrv FC_RETOP, FC_RETOP, w1
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=SXTH(FC_RETOP, HOST_w0);				// sxth FC_RETOP, w0
+			*(uint32_t*)(pos+8)=NOP;				// nop
+			*(uint32_t*)(pos+12)=ASRV(FC_RETOP, FC_RETOP, HOST_w1);	// asrv FC_RETOP, FC_RETOP, w1
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_SARd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(ASRV(FC_RETOP, HOST_w0, HOST_w1),pos+8);	// asrv FC_RETOP, w0, w1
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=ASRV(FC_RETOP, HOST_w0, HOST_w1);	// asrv FC_RETOP, w0, w1
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_RORb:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(BFI(HOST_w0, HOST_w0, 8, 8),pos+4);			// bfi w0, w0, 8, 8
-			cache_addd(BFI(HOST_w0, HOST_w0, 16, 16),pos+8);		// bfi w0, w0, 16, 16
-			cache_addd(RORV(FC_RETOP, HOST_w0, HOST_w1),pos+12);	// rorv FC_RETOP, w0, w1
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=BFI(HOST_w0, HOST_w0, 8, 8);			// bfi w0, w0, 8, 8
+			*(uint32_t*)(pos+8)=BFI(HOST_w0, HOST_w0, 16, 16);		// bfi w0, w0, 16, 16
+			*(uint32_t*)(pos+12)=RORV(FC_RETOP, HOST_w0, HOST_w1);	// rorv FC_RETOP, w0, w1
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_RORw:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(BFI(HOST_w0, HOST_w0, 16, 16),pos+4);		// bfi w0, w0, 16, 16
-			cache_addd(NOP,pos+8);				// nop
-			cache_addd(RORV(FC_RETOP, HOST_w0, HOST_w1),pos+12);	// rorv FC_RETOP, w0, w1
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=BFI(HOST_w0, HOST_w0, 16, 16);		// bfi w0, w0, 16, 16
+			*(uint32_t*)(pos+8)=NOP;				// nop
+			*(uint32_t*)(pos+12)=RORV(FC_RETOP, HOST_w0, HOST_w1);	// rorv FC_RETOP, w0, w1
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_RORd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(RORV(FC_RETOP, HOST_w0, HOST_w1),pos+8);	// rorv FC_RETOP, w0, w1
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=RORV(FC_RETOP, HOST_w0, HOST_w1);	// rorv FC_RETOP, w0, w1
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_ROLb:
-			cache_addd(MOVZ(HOST_w2, 32, 0),pos+0);									// movz w2, #32
-			cache_addd(BFI(HOST_w0, HOST_w0, 8, 8),pos+4);						// bfi w0, w0, 8, 8
-			cache_addd(SUB_REG_LSL_IMM(HOST_w2, HOST_w2, HOST_w1, 0),pos+8);	// sub w2, w2, w1
-			cache_addd(BFI(HOST_w0, HOST_w0, 16, 16),pos+12);					// bfi w0, w0, 16, 16
-			cache_addd(RORV(FC_RETOP, HOST_w0, HOST_w2),pos+16);				// rorv FC_RETOP, w0, w2
+			*(uint32_t*)pos=MOVZ(HOST_w2, 32, 0);									// movz w2, #32
+			*(uint32_t*)(pos+4)=BFI(HOST_w0, HOST_w0, 8, 8);						// bfi w0, w0, 8, 8
+			*(uint32_t*)(pos+8)=SUB_REG_LSL_IMM(HOST_w2, HOST_w2, HOST_w1, 0);	// sub w2, w2, w1
+			*(uint32_t*)(pos+12)=BFI(HOST_w0, HOST_w0, 16, 16);					// bfi w0, w0, 16, 16
+			*(uint32_t*)(pos+16)=RORV(FC_RETOP, HOST_w0, HOST_w2);				// rorv FC_RETOP, w0, w2
 			break;
 		case t_ROLw:
-			cache_addd(MOVZ(HOST_w2, 32, 0),pos+0);									// movz w2, #32
-			cache_addd(BFI(HOST_w0, HOST_w0, 16, 16),pos+4);					// bfi w0, w0, 16, 16
-			cache_addd(SUB_REG_LSL_IMM(HOST_w2, HOST_w2, HOST_w1, 0),pos+8);	// sub w2, w2, w1
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(RORV(FC_RETOP, HOST_w0, HOST_w2),pos+16);				// rorv FC_RETOP, w0, w2
+			*(uint32_t*)pos=MOVZ(HOST_w2, 32, 0);									// movz w2, #32
+			*(uint32_t*)(pos+4)=BFI(HOST_w0, HOST_w0, 16, 16);					// bfi w0, w0, 16, 16
+			*(uint32_t*)(pos+8)=SUB_REG_LSL_IMM(HOST_w2, HOST_w2, HOST_w1, 0);	// sub w2, w2, w1
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=RORV(FC_RETOP, HOST_w0, HOST_w2);				// rorv FC_RETOP, w0, w2
 			break;
 		case t_ROLd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(MOVZ(HOST_w2, 32, 0),pos+4);								// movz w2, #32
-			cache_addd(SUB_REG_LSL_IMM(HOST_w2, HOST_w2, HOST_w1, 0),pos+8);	// sub w2, w2, w1
-			cache_addd(RORV(FC_RETOP, HOST_w0, HOST_w2),pos+12);				// rorv FC_RETOP, w0, w2
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=MOVZ(HOST_w2, 32, 0);								// movz w2, #32
+			*(uint32_t*)(pos+8)=SUB_REG_LSL_IMM(HOST_w2, HOST_w2, HOST_w1, 0);	// sub w2, w2, w1
+			*(uint32_t*)(pos+12)=RORV(FC_RETOP, HOST_w0, HOST_w2);				// rorv FC_RETOP, w0, w2
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_NEGb:
 		case t_NEGw:
 		case t_NEGd:
-			cache_addd(NOP,pos+0);					// nop
-			cache_addd(NOP,pos+4);				// nop
-			cache_addd(SUB_REG_LSL_IMM(FC_RETOP, HOST_wzr, HOST_w0, 0),pos+8);	// sub FC_RETOP, wzr, w0
-			cache_addd(NOP,pos+12);				// nop
-			cache_addd(NOP,pos+16);				// nop
+			*(uint32_t*)pos=NOP;					// nop
+			*(uint32_t*)(pos+4)=NOP;				// nop
+			*(uint32_t*)(pos+8)=SUB_REG_LSL_IMM(FC_RETOP, HOST_wzr, HOST_w0, 0);	// sub FC_RETOP, wzr, w0
+			*(uint32_t*)(pos+12)=NOP;				// nop
+			*(uint32_t*)(pos+16)=NOP;				// nop
 			break;
 		case t_DSHLd:
-			cache_addd(MOVZ64(HOST_x3, 0x1f, 0),pos+0);								// movz x3, #0x1f
-			cache_addd(BFI64(HOST_x1, HOST_x0, 32, 32),pos+4);					// bfi x1, x0, 32, 32
-			cache_addd(AND64_REG_LSL_IMM(HOST_x2, HOST_x2, HOST_x3, 0),pos+8);	// and x2, x2, x3
-			cache_addd(LSLV64(FC_RETOP, HOST_x1, HOST_x2),pos+12);				// lslv FC_RETOP, x1, x2
-			cache_addd(LSR64_IMM(FC_RETOP, FC_RETOP, 32),pos+16);				// lsr FC_RETOP, FC_RETOP, #32
+			*(uint32_t*)pos=MOVZ64(HOST_x3, 0x1f, 0);								// movz x3, #0x1f
+			*(uint32_t*)(pos+4)=BFI64(HOST_x1, HOST_x0, 32, 32);					// bfi x1, x0, 32, 32
+			*(uint32_t*)(pos+8)=AND64_REG_LSL_IMM(HOST_x2, HOST_x2, HOST_x3, 0);	// and x2, x2, x3
+			*(uint32_t*)(pos+12)=LSLV64(FC_RETOP, HOST_x1, HOST_x2);				// lslv FC_RETOP, x1, x2
+			*(uint32_t*)(pos+16)=LSR64_IMM(FC_RETOP, FC_RETOP, 32);				// lsr FC_RETOP, FC_RETOP, #32
 			break;
 		case t_DSHRd:
-			cache_addd(MOVZ64(HOST_x3, 0x1f, 0),pos+0);								// movz x3, #0x1f
-			cache_addd(BFI64(HOST_x0, HOST_x1, 32, 32),pos+4);					// bfi x0, x1, 32, 32
-			cache_addd(AND64_REG_LSL_IMM(HOST_x2, HOST_x2, HOST_x3, 0),pos+8);	// and x2, x2, x3
-			cache_addd(NOP,pos+12);												// nop
-			cache_addd(LSRV64(FC_RETOP, HOST_x0, HOST_x2),pos+16);				// lsrv FC_RETOP, x0, x2
+			*(uint32_t*)pos=MOVZ64(HOST_x3, 0x1f, 0);								// movz x3, #0x1f
+			*(uint32_t*)(pos+4)=BFI64(HOST_x0, HOST_x1, 32, 32);					// bfi x0, x1, 32, 32
+			*(uint32_t*)(pos+8)=AND64_REG_LSL_IMM(HOST_x2, HOST_x2, HOST_x3, 0);	// and x2, x2, x3
+			*(uint32_t*)(pos+12)=NOP;												// nop
+			*(uint32_t*)(pos+16)=LSRV64(FC_RETOP, HOST_x0, HOST_x2);				// lsrv FC_RETOP, x0, x2
 			break;
 		default:
-			cache_addd(MOVZ64(temp1, ((Bit64u)fct_ptr) & 0xffff, 0),pos+0);                 // movz temp1, #(fct_ptr & 0xffff)
-			cache_addd(MOVK64(temp1, (((Bit64u)fct_ptr) >> 16) & 0xffff, 16),pos+4);    // movk temp1, #((fct_ptr >> 16) & 0xffff), lsl #16
-			cache_addd(MOVK64(temp1, (((Bit64u)fct_ptr) >> 32) & 0xffff, 32),pos+8);    // movk temp1, #((fct_ptr >> 32) & 0xffff), lsl #32
-			cache_addd(MOVK64(temp1, (((Bit64u)fct_ptr) >> 48) & 0xffff, 48),pos+12);   // movk temp1, #((fct_ptr >> 48) & 0xffff), lsl #48
+			*(uint32_t*)pos=MOVZ64(temp1, ((uint64_t)fct_ptr) & 0xffff, 0);                 // movz temp1, #(fct_ptr & 0xffff)
+			*(uint32_t*)(pos+4)=MOVK64(temp1, (((uint64_t)fct_ptr) >> 16) & 0xffff, 16);    // movk temp1, #((fct_ptr >> 16) & 0xffff), lsl #16
+			*(uint32_t*)(pos+8)=MOVK64(temp1, (((uint64_t)fct_ptr) >> 32) & 0xffff, 32);    // movk temp1, #((fct_ptr >> 32) & 0xffff), lsl #32
+			*(uint32_t*)(pos+12)=MOVK64(temp1, (((uint64_t)fct_ptr) >> 48) & 0xffff, 48);   // movk temp1, #((fct_ptr >> 48) & 0xffff), lsl #48
 			break;
 
 	}
 #else
-	cache_addd(MOVZ64(temp1, ((Bit64u)fct_ptr) & 0xffff, 0),pos+0);                 // movz temp1, #(fct_ptr & 0xffff)
-	cache_addd(MOVK64(temp1, (((Bit64u)fct_ptr) >> 16) & 0xffff, 16),pos+4);    // movk temp1, #((fct_ptr >> 16) & 0xffff), lsl #16
-	cache_addd(MOVK64(temp1, (((Bit64u)fct_ptr) >> 32) & 0xffff, 32),pos+8);    // movk temp1, #((fct_ptr >> 32) & 0xffff), lsl #32
-	cache_addd(MOVK64(temp1, (((Bit64u)fct_ptr) >> 48) & 0xffff, 48),pos+12);   // movk temp1, #((fct_ptr >> 48) & 0xffff), lsl #48
+	*(uint32_t*)pos=MOVZ64(temp1, ((uint64_t)fct_ptr) & 0xffff, 0);                 // movz temp1, #(fct_ptr & 0xffff)
+	*(uint32_t*)(pos+4)=MOVK64(temp1, (((uint64_t)fct_ptr) >> 16) & 0xffff, 16);    // movk temp1, #((fct_ptr >> 16) & 0xffff), lsl #16
+	*(uint32_t*)(pos+8)=MOVK64(temp1, (((uint64_t)fct_ptr) >> 32) & 0xffff, 32);    // movk temp1, #((fct_ptr >> 32) & 0xffff), lsl #32
+	*(uint32_t*)(pos+12)=MOVK64(temp1, (((uint64_t)fct_ptr) >> 48) & 0xffff, 48);   // movk temp1, #((fct_ptr >> 48) & 0xffff), lsl #48
 #endif
 }
 #endif
 
-#ifdef __LIBRETRO__
-static void cache_flush(const char* start, const char* end)
-{
-    // Don't rely on GCC's __clear_cache implementation, as it caches
-    // icache/dcache cache line sizes, that can vary between cores on
-    // big.LITTLE architectures.
-    uint64_t addr, ctr_el0;
-    static size_t icache_line_size = 0xffff, dcache_line_size = 0xffff;
-    size_t isize, dsize;
-
-    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr_el0));
-    isize = 4 << ((ctr_el0 >> 0) & 0xf);
-    dsize = 4 << ((ctr_el0 >> 16) & 0xf);
-
-    // use the global minimum cache line size
-    icache_line_size = isize = icache_line_size < isize ? icache_line_size : isize;
-    dcache_line_size = dsize = dcache_line_size < dsize ? dcache_line_size : dsize;
-
-    addr = (uint64_t)start & ~(uint64_t)(dsize - 1);
-    for (; addr < (uint64_t)end; addr += dsize)
-        // use "civac" instead of "cvau", as this is the suggested workaround for
-        // Cortex-A53 errata 819472, 826319, 827319 and 824069.
-            __asm__ volatile("dc civac, %0" : : "r"(addr) : "memory");
-    __asm__ volatile("dsb ish" : : : "memory");
-
-    addr = (uint64_t)start & ~(uint64_t)(isize - 1);
-    for (; addr < (uint64_t)end; addr += isize)
-            __asm__ volatile("ic ivau, %0" : : "r"(addr) : "memory");
-
-    __asm__ volatile("dsb ish" : : : "memory");
-    __asm__ volatile("isb" : : : "memory");
-}
-#endif
-
-static void cache_block_closing(const Bit8u* block_start,Bitu block_size) {
-#ifdef __LIBRETRO__
-	//flush cache
-	cache_flush((char *)block_start, (char *)(block_start+block_size));
+static void cache_block_closing(uint8_t* block_start,Bitu block_size) {
+#if defined(__SWITCH__)
+	switch_jit_publish(block_start,block_size); /* block_start: the rw view */
+#elif defined(_MSC_VER)
+    //flush cache - Win32 API for MSVC
+    FlushInstructionCache(GetCurrentProcess(), block_start, block_size);
 #else
 	//flush cache - GCC/LLVM builtin
 	__builtin___clear_cache((char *)block_start, (char *)(block_start+block_size));

@@ -17,10 +17,13 @@
  */
 
 
+#include <limits>
+
 #include "dosbox.h"
 
 #if C_DIRECTSERIAL
 
+#include "logging.h"
 #include "serialport.h"
 #include "directserial.h"
 #include "misc_util.h"
@@ -34,28 +37,24 @@
 CDirectSerial::CDirectSerial (Bitu id, CommandLine* cmd)
 					:CSerial (id, cmd) {
 	InstallationSuccessful = false;
-	comport = 0;
+	comport = nullptr;
 
 	rx_retry = 0;
     rx_retry_max = 0;
+    rx_state = 0;
 
 	std::string tmpstring;
 	if(!cmd->FindStringBegin("realport:",tmpstring,false)) return;
 
-	LOG_MSG ("Serial%d: Opening %s", COMNUMBER, tmpstring.c_str());
+	LOG_MSG ("Serial%d: Opening %s", (int)(COMNUMBER), tmpstring.c_str());
 	if(!SERIAL_open(tmpstring.c_str(), &comport)) {
 		char errorbuffer[256];
 		SERIAL_getErrorString(errorbuffer, sizeof(errorbuffer));
 		LOG_MSG("Serial%d: Serial Port \"%s\" could not be opened.",
-			COMNUMBER, tmpstring.c_str());
+			(int)(COMNUMBER), tmpstring.c_str());
 		LOG_MSG("%s",errorbuffer);
 		return;
 	}
-
-#if SERIAL_DEBUG
-	dbgmsg_poll_block=false;
-	dbgmsg_rx_block=false;
-#endif
 
 	// rxdelay: How many milliseconds to wait before causing an
 	// overflow when the application is unresponsive.
@@ -94,7 +93,27 @@ CDirectSerial::~CDirectSerial () {
 
 // to be continued...
 
-void CDirectSerial::handleUpperEvent(Bit16u type) {
+void CDirectSerial::handleUpperEvent(uint16_t type) {
+/*
+#if SERIAL_DEBUG
+		const char* s;
+		const char* s2;
+		switch(type) {
+		case SERIAL_POLLING_EVENT: s = "POLLING_EVENT"; break;
+		case SERIAL_RX_EVENT: s = "RX_EVENT"; break;
+		case SERIAL_TX_EVENT: s = "TX_EVENT"; break;
+		case SERIAL_THR_EVENT: s = "THR_EVENT"; break;
+		}
+		switch(rx_state) {
+		case D_RX_IDLE: s2 = "RX_IDLE"; break;
+		case D_RX_WAIT: s2 = "RX_WAIT"; break;
+		case D_RX_BLOCKED: s2 = "RX_BLOCKED"; break;
+		case D_RX_FASTWAIT: s2 = "RX_FASTWAIT"; break;
+		}
+		log_ser(dbg_aux,"Directserial: Event enter %s, %s",s,s2);
+#endif
+		*/
+
 	switch(type) {
 		case SERIAL_POLLING_EVENT: {
 			setEvent(SERIAL_POLLING_EVENT, 1.0f);
@@ -213,7 +232,7 @@ void CDirectSerial::handleUpperEvent(Bit16u type) {
 			break;
 		}
 		case SERIAL_TX_EVENT: {
-			// Maybe echo cirquit works a bit better this way
+			// Maybe echo circuit works a bit better this way
 			if(rx_state==D_RX_IDLE && CanReceiveByte()) {
 				if(doReceive()) {
 					// a byte was received
@@ -231,12 +250,28 @@ void CDirectSerial::handleUpperEvent(Bit16u type) {
 			break;				   
 		}
 	}
+	/*
+	#if SERIAL_DEBUG
+		switch(type) {
+		case SERIAL_POLLING_EVENT: s = "POLLING_EVENT"; break;
+		case SERIAL_RX_EVENT: s = "RX_EVENT"; break;
+		case SERIAL_TX_EVENT: s = "TX_EVENT"; break;
+		case SERIAL_THR_EVENT: s = "THR_EVENT"; break;
+		}
+		switch(rx_state) {
+			case D_RX_IDLE: s2 = "RX_IDLE"; break;
+			case D_RX_WAIT: s2 = "RX_WAIT"; break;
+			case D_RX_BLOCKED: s2 = "RX_BLOCKED"; break;
+			case D_RX_FASTWAIT: s2 = "RX_FASTWAIT"; break;
+		}
+		log_ser(dbg_aux,"Directserial: Event exit %s, %s",s,s2);
+#endif*/
 }
 
 bool CDirectSerial::doReceive() {
 	int value = SERIAL_getextchar(comport);
 	if(value) {
-		receiveByteEx((Bit8u)(value&0xff),(Bit8u)((value&0xff00)>>8));
+		receiveByteEx((uint8_t)(value&0xff),(uint8_t)((value&0xff00)>>8));
 		return true;
 	}
 	return false;
@@ -244,8 +279,8 @@ bool CDirectSerial::doReceive() {
 
 // updatePortConfig is called when emulated app changes the serial port
 // parameters baudrate, stopbits, number of databits, parity.
-void CDirectSerial::updatePortConfig (Bit16u divider, Bit8u lcr) {
-	Bit8u parity = 0;
+void CDirectSerial::updatePortConfig(double baudrate, uint8_t lcr) {
+	uint8_t parity = 0;
 
 	switch ((lcr & 0x38)>>3) {
 	case 0x1: parity='o'; break;
@@ -255,26 +290,28 @@ void CDirectSerial::updatePortConfig (Bit16u divider, Bit8u lcr) {
 	default: parity='n'; break;
 	}
 
-	Bit8u bytelength = (lcr & 0x3)+5;
+	uint8_t bytelength = (lcr & 0x3)+5;
 
-	// baudrate
-	Bitu baudrate;
-	if(divider==0) baudrate=115200;
-	else baudrate = 115200 / divider;
+	if (baudrate > (std::numeric_limits<int>::max)()) {
+		LOG_MSG("Serial%d: Desired serial baud rate is not supported (%g)",
+			(int)COMNUMBER, baudrate);
+		return;
+	}
+	const auto host_baudrate = static_cast<int>(baudrate);
 
 	// stopbits
-	Bit8u stopbits;
+	uint8_t stopbits;
 	if (lcr & 0x4) {
 		if (bytelength == 5) stopbits = SERIAL_15STOP;
 		else stopbits = SERIAL_2STOP;
 	} else stopbits = SERIAL_1STOP;
 
-	if(!SERIAL_setCommParameters(comport, baudrate, parity, stopbits, bytelength)) {
+	if(!SERIAL_setCommParameters(comport, host_baudrate, (char)parity, (char)stopbits, (char)bytelength)) {
 #if SERIAL_DEBUG
 		log_ser(dbg_aux,"Serial port settings not supported by host." );
 #endif
 		LOG_MSG ("Serial%d: Desired serial mode not supported (%d,%d,%c,%d)",
-			COMNUMBER, baudrate,bytelength,parity,stopbits);
+			(int)(COMNUMBER),host_baudrate,(int)bytelength,parity,(int)stopbits);
 	} 
 	CDirectSerial::setRTSDTR(getRTS(), getDTR());
 }
@@ -282,15 +319,15 @@ void CDirectSerial::updatePortConfig (Bit16u divider, Bit8u lcr) {
 void CDirectSerial::updateMSR () {
 	int new_status = SERIAL_getmodemstatus(comport);
 
-	setCTS(new_status&SERIAL_CTS? true:false);
-	setDSR(new_status&SERIAL_DSR? true:false);
-	setRI(new_status&SERIAL_RI? true:false);
-	setCD(new_status&SERIAL_CD? true:false);
+	setCTS((new_status&SERIAL_CTS)? true:false);
+	setDSR((new_status&SERIAL_DSR)? true:false);
+	setRI((new_status&SERIAL_RI)? true:false);
+	setCD((new_status&SERIAL_CD)? true:false);
 }
 
-void CDirectSerial::transmitByte (Bit8u val, bool first) {
-	if(!SERIAL_sendchar(comport, val))
-		LOG_MSG("Serial%d: COM port error: write failed!", COMNUMBER);
+void CDirectSerial::transmitByte (uint8_t val, bool first) {
+	if(!SERIAL_sendchar(comport, (char)val))
+		LOG_MSG("Serial%d: COM port error: write failed!", (int)COMNUMBER);
 	if(first) setEvent(SERIAL_THR_EVENT, bytetime/8);
 	else setEvent(SERIAL_TX_EVENT, bytetime);
 }

@@ -16,19 +16,122 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-#if SCALER_MAX_MUL_HEIGHT < SCALERHEIGHT 
-#error "Scaler goes too high"
-#endif
-
-#if SCALER_MAX_MUL_WIDTH < SCALERWIDTH 
-#error "Scaler goes too wide"
-#endif
-
+#undef conc4d_func
+#undef conc4d_sub_func
 #if defined (SCALERLINEAR)
-static void conc4d(SCALERNAME,SBPP,DBPP,L)(const void *s) {
+# define conc4d_func        conc4d(SCALERNAME,SBPP,DBPP,L)
+# define conc4d_sub_func    conc4d(SCALERNAME,SBPP,DBPP,Lsub)
 #else
-static void conc4d(SCALERNAME,SBPP,DBPP,R)(const void *s) {
+# define conc4d_func        conc4d(SCALERNAME,SBPP,DBPP,R)
+# define conc4d_sub_func    conc4d(SCALERNAME,SBPP,DBPP,Rsub)
 #endif
+
+static inline void conc4d_sub_func(const SRCTYPE* &src, SRCTYPE* &cache, PTYPE* &line0, const unsigned int block_proc, Bitu &hadChange) {
+#if !defined(C_SCALER_FULL_LINE)
+        if (memcmp(src,cache,block_proc * sizeof(SRCTYPE)) == 0
+# if (SBPP == 9)
+		&& !(
+			render.pal.modified[src[0]] | 
+			render.pal.modified[src[1]] | 
+			render.pal.modified[src[2]] | 
+			render.pal.modified[src[3]] |
+			render.pal.modified[src[4]] | 
+			render.pal.modified[src[5]] | 
+			render.pal.modified[src[6]] | 
+			render.pal.modified[src[7]])
+# endif
+		) {
+			src   += block_proc;
+			cache += block_proc;
+			line0 += block_proc*SCALERWIDTH;
+		}
+        else
+#endif
+	{
+#if defined(SCALERLINEAR)
+#if (SCALERHEIGHT > 1) 
+		PTYPE *line1 = WC[0];
+#endif
+#if (SCALERHEIGHT > 2) 
+		PTYPE *line2 = WC[1];
+#endif
+#if (SCALERHEIGHT > 3) 
+		PTYPE *line3 = WC[2];
+#endif
+#if (SCALERHEIGHT > 4) 
+		PTYPE *line4 = WC[3];
+#endif
+#if (SCALERHEIGHT > 5) 
+		PTYPE *line5 = WC[4];
+#endif
+#else
+#if (SCALERHEIGHT > 1) 
+		PTYPE *line1 = (PTYPE *)(((uint8_t*)line0)+ render.scale.outPitch);
+#endif
+#if (SCALERHEIGHT > 2) 
+		PTYPE *line2 = (PTYPE *)(((uint8_t*)line1)+ render.scale.outPitch);
+#endif
+#if (SCALERHEIGHT > 3) 
+		PTYPE *line3 = (PTYPE *)(((uint8_t*)line2)+ render.scale.outPitch);
+#endif
+#if (SCALERHEIGHT > 4) 
+		PTYPE *line4 = (PTYPE *)(((uint8_t*)line3)+ render.scale.outPitch);
+#endif
+#if (SCALERHEIGHT > 5) 
+		PTYPE *line5 = (PTYPE *)(((uint8_t*)line4)+ render.scale.outPitch);
+#endif
+#endif //defined(SCALERLINEAR)
+		hadChange = 1;
+		unsigned int i = block_proc; /* WARNING: assume block_proc != 0 */
+		do {
+			const SRCTYPE S = *src++;
+			*cache++ = S;
+			const PTYPE P = PMAKE(S);
+			SCALERFUNC;
+			line0 += SCALERWIDTH;
+#if (SCALERHEIGHT > 1) 
+			line1 += SCALERWIDTH;
+#endif
+#if (SCALERHEIGHT > 2) 
+			line2 += SCALERWIDTH;
+#endif
+#if (SCALERHEIGHT > 3) 
+			line3 += SCALERWIDTH;
+#endif
+#if (SCALERHEIGHT > 4) 
+			line4 += SCALERWIDTH;
+#endif
+#if (SCALERHEIGHT > 5) 
+			line5 += SCALERWIDTH;
+#endif
+		} while (--i != 0u);
+#if defined(SCALERLINEAR)
+#if (SCALERHEIGHT > 1)
+		Bitu copyLen = (Bitu)((uint8_t*)line1 - (uint8_t*)WC[0]);
+		line1 = (PTYPE *)(((uint8_t*)line0)-copyLen+render.scale.outPitch);
+		BituMove(line1,WC[0], copyLen );
+#endif
+#if (SCALERHEIGHT > 2) 
+		line2 = (PTYPE *)(((uint8_t*)line1)+ render.scale.outPitch);
+		BituMove(line2,WC[1], copyLen );
+#endif
+#if (SCALERHEIGHT > 3) 
+		line3 = (PTYPE *)(((uint8_t*)line2)+ render.scale.outPitch);
+		BituMove(line3,WC[2], copyLen );
+#endif
+#if (SCALERHEIGHT > 4) 
+		line4 = (PTYPE *)(((uint8_t*)line3)+ render.scale.outPitch);
+		BituMove(line4,WC[3], copyLen );
+#endif
+#if (SCALERHEIGHT > 5) 
+		line5 = (PTYPE *)(((uint8_t*)line4)+ render.scale.outPitch);
+		BituMove(line5,WC[4], copyLen );
+#endif
+#endif //defined(SCALERLINEAR)
+	}
+}
+
+static inline void conc4d_func(const void *s) {
 #ifdef RENDER_NULL_INPUT
 	if (!s) {
 		render.scale.cacheRead += render.scale.cachePitch;
@@ -44,95 +147,32 @@ static void conc4d(SCALERNAME,SBPP,DBPP,R)(const void *s) {
 	/* Clear the complete line marker */
 	Bitu hadChange = 0;
 	const SRCTYPE *src = (SRCTYPE*)s;
+
 	SRCTYPE *cache = (SRCTYPE*)(render.scale.cacheRead);
 	render.scale.cacheRead += render.scale.cachePitch;
 	PTYPE * line0=(PTYPE *)(render.scale.outWrite);
-#if (SBPP == 9)
-	for (Bits x=render.src.width;x>0;) {
-		if (*(Bit32u const*)src == *(Bit32u*)cache && !(
-			render.pal.modified[src[0]] | 
-			render.pal.modified[src[1]] | 
-			render.pal.modified[src[2]] | 
-			render.pal.modified[src[3]] )) {
-			x-=4;
-			src+=4;
-			cache+=4;
-			line0+=4*SCALERWIDTH;
-#else 
-	for (Bits x=render.src.width;x>0;) {
-		if (*(Bitu const*)src == *(Bitu*)cache) {
-			x-=(sizeof(Bitu)/sizeof(SRCTYPE));
-			src+=(sizeof(Bitu)/sizeof(SRCTYPE));
-			cache+=(sizeof(Bitu)/sizeof(SRCTYPE));
-			line0+=(sizeof(Bitu)/sizeof(SRCTYPE))*SCALERWIDTH;
-#endif
-		} else {
-#if defined(SCALERLINEAR)
-#if (SCALERHEIGHT > 1) 
-			PTYPE *line1 = WC[0];
-#endif
-#if (SCALERHEIGHT > 2) 
-			PTYPE *line2 = WC[1];
-#endif
-#if (SCALERHEIGHT > 3) 
-			PTYPE *line3 = WC[2];
-#endif
-#if (SCALERHEIGHT > 4) 
-			PTYPE *line4 = WC[3];
-#endif
+
+#if defined(C_SCALER_FULL_LINE)
+	conc4d_sub_func(src,cache,line0,(unsigned int)render.src.width,hadChange);
 #else
-#if (SCALERHEIGHT > 1) 
-		PTYPE *line1 = (PTYPE *)(((Bit8u*)line0)+ render.scale.outPitch);
-#endif
-#if (SCALERHEIGHT > 2) 
-		PTYPE *line2 = (PTYPE *)(((Bit8u*)line0)+ render.scale.outPitch * 2);
-#endif
-#if (SCALERHEIGHT > 3) 
-		PTYPE *line3 = (PTYPE *)(((Bit8u*)line0)+ render.scale.outPitch * 3);
-#endif
-#if (SCALERHEIGHT > 4) 
-		PTYPE *line4 = (PTYPE *)(((Bit8u*)line0)+ render.scale.outPitch * 4);
-#endif
-#endif //defined(SCALERLINEAR)
-			hadChange = 1;
-			for (Bitu i = x > 32 ? 32 : x;i>0;i--,x--) {
-				const SRCTYPE S = *src;
-				*cache = S;
-				src++;cache++;
-				const PTYPE P = PMAKE(S);
-				SCALERFUNC;
-				line0 += SCALERWIDTH;
-#if (SCALERHEIGHT > 1) 
-				line1 += SCALERWIDTH;
-#endif
-#if (SCALERHEIGHT > 2) 
-				line2 += SCALERWIDTH;
-#endif
-#if (SCALERHEIGHT > 3) 
-				line3 += SCALERWIDTH;
-#endif
-#if (SCALERHEIGHT > 4) 
-				line4 += SCALERWIDTH;
-#endif
-			}
-#if defined(SCALERLINEAR)
-#if (SCALERHEIGHT > 1)
-			Bitu copyLen = (Bitu)((Bit8u*)line1 - (Bit8u*)WC[0]);
-			BituMove(((Bit8u*)line0)-copyLen+render.scale.outPitch  ,WC[0], copyLen );
-#endif
-#if (SCALERHEIGHT > 2) 
-			BituMove(((Bit8u*)line0)-copyLen+render.scale.outPitch*2,WC[1], copyLen );
-#endif
-#if (SCALERHEIGHT > 3) 
-			BituMove(((Bit8u*)line0)-copyLen+render.scale.outPitch*3,WC[2], copyLen );
-#endif
-#if (SCALERHEIGHT > 4) 
-			BituMove(((Bit8u*)line0)-copyLen+render.scale.outPitch*4,WC[3], copyLen );
+# if (SBPP == 9)
+	// the pal change code above limits this to 8 pixels only, see function above
+	const unsigned int block_size = 8;
+# else
+	// larger blocks encourage memcmp() to optimize, scaler loop to process before coming back to check again.
+	const unsigned int block_size = 128;
+# endif
+
+	Bitu x = (Bitu)render.src.width;
+	while (x >= block_size) {
+		x -= block_size;
+		conc4d_sub_func(src,cache,line0,block_size,hadChange);
+	}
+	if (x > 0) {
+		conc4d_sub_func(src,cache,line0,(unsigned int)x,hadChange);
+	}
 #endif
 
-#endif //defined(SCALERLINEAR)
-		}
-	}
 #if defined(SCALERLINEAR) 
 	Bitu scaleLines = SCALERHEIGHT;
 #else

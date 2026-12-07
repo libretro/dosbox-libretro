@@ -16,169 +16,482 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-
+#include "cdrom.h"
+#include <cassert>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
-#include <limits.h> //GCC 2.95
 #include <sstream>
 #include <vector>
 #include <sys/stat.h>
-#include <streams/file_stream.h>
-#include "cdrom.h"
-#include "drives.h"
-#include "support.h"
-#include "cross.h"
-#include "setup.h"
 
 #if !defined(WIN32)
 #include <libgen.h>
 #else
-#include <string.h>
+#include <cstring>
 #endif
+
+#if defined(WORDS_BIGENDIAN)
+#define IS_BIGENDIAN true
+#else
+#define IS_BIGENDIAN false
+#endif
+
+#include "cross.h"
+#include "drives.h"
+#include "logging.h"
+#include "support.h"
+#include "setup.h"
+
+#if (defined( __MINGW32__) && !defined(__MINGW64__ )) || defined(LINUX)
+#pragma push_macro("__inline__")
+#endif
+#include "src/libs/decoders/audio_convert.c"
+#include "src/libs/decoders/SDL_sound.c"
+#include "src/libs/decoders/vorbis.c"
+#include "src/libs/decoders/flac.c"
+#include "src/libs/decoders/opus.c"
+#include "src/libs/decoders/wav.c"
+#include "src/libs/decoders/mp3_seek_table.cpp"
+#include "src/libs/decoders/mp3.cpp"
+#include "src/libs/decoders/dr_flac.h"
+#if (defined( __MINGW32__) && !defined(__MINGW64__ )) || defined(LINUX)
+#pragma pop_macro("__inline__")
+#endif
+#include "src/libs/libchdr/chd.h"
+#ifdef __LIBRETRO__
+#include <memory>
+#include "libretro_vfs.h"
+#endif
+#include "src/libs/libchdr/libchdr_chd.c"
+#include "src/libs/libchdr/libchdr_cdrom.c"
+#include "src/libs/libchdr/libchdr_flac.c"
+#include "src/libs/libchdr/libchdr_huffman.c"
+#include "src/libs/libchdr/libchdr_bitstream.c"
+#include "src/libs/libchdr/lzma/LzmaDec.c"
+#include "src/libs/libchdr/lzma/LzmaEnc.c"
+#include "src/libs/libchdr/lzma/LzFind.c"
+#include "src/libs/libchdr/zstd/common/entropy_common.c"
+#include "src/libs/libchdr/zstd/common/error_private.c"
+#include "src/libs/libchdr/zstd/common/fse_decompress.c"
+#include "src/libs/libchdr/zstd/common/zstd_common.c"
+#include "src/libs/libchdr/zstd/decompress/huf_decompress.c"
+#include "src/libs/libchdr/zstd/decompress/zstd_decompress_block.c"
+#include "src/libs/libchdr/zstd/decompress/zstd_decompress.c"
+#include "src/libs/libchdr/zstd/decompress/zstd_ddict.c"
 
 using namespace std;
 
+// String maximums, local to this file
 #define MAX_LINE_LENGTH 512
 #define MAX_FILENAME_LENGTH 256
 
-// drive_dbp.cpp: files on the emulated drives, for images inside a ZIP
-bool DBP_IsDosPath(const char* path);
-DOS_File* DBP_OpenDosPath(const char* path, bool write);
-Bit64u DBP_DosFileRead(DOS_File* file, void* buf, Bit64u size);
-bool DBP_DosFileSeek(DOS_File* file, Bit64u* pos, int whence);
-void DBP_DosFileClose(DOS_File* file);
+std::string get_basename(const std::string& filename) {
+	// Guard against corner cases: '', '/', '\', 'a'
+	if (filename.length() <= 1)
+		return filename;
 
+	// Find the last slash, but if not is set to zero
+	size_t slash_pos = filename.find_last_of("/\\");
+
+	// If the slash is the last character
+	if (slash_pos == filename.length() - 1)
+		slash_pos = 0;
+
+	// Otherwise if the slash is found mid-string
+	else if (slash_pos > 0)
+		slash_pos++;
+	return filename.substr(slash_pos);
+}
+
+// STL type shorteners, local to this file
+using track_iter       = vector<CDROM_Interface_Image::Track>::iterator;
+using track_const_iter = vector<CDROM_Interface_Image::Track>::const_iterator;
+using tracks_size_t    = vector<CDROM_Interface_Image::Track>::size_type;
+
+// Report bad seeks that would go beyond the end of the track
 CDROM_Interface_Image::BinaryFile::BinaryFile(const char *filename, bool &error)
+        :TrackFile(RAW_SECTOR_SIZE)
 {
-	file = NULL;
-	dos_file = NULL;
-	if (DBP_IsDosPath(filename)) {
-		dos_file = DBP_OpenDosPath(filename, false);
-		error = (dos_file == NULL);
-		return;
-	}
-	file = filestream_open(filename, RETRO_VFS_FILE_ACCESS_READ,
-	                       RETRO_VFS_FILE_ACCESS_HINT_NONE);
-	error = (file == NULL);
+#ifdef __LIBRETRO__
+	file = lrvfs_istream(filename, true);
+	if (!file) /* a failed stream, as before */
+		file = new ifstream(filename, ios::in | ios::binary);
+#else
+	file = new ifstream(filename, ios::in | ios::binary);
+#endif
+	// If new fails, an exception is generated and scope leaves this constructor
+	error = file->fail();
+#if defined(WIN32) && !defined(__MINGW32__) // Wengier: disable for MinGW for now but it appears to work on my MinGW version
+    if (error) {
+        typedef wchar_t host_cnv_char_t;
+        host_cnv_char_t *CodePageGuestToHost(const char *s);
+        const host_cnv_char_t* host_name = CodePageGuestToHost(filename);
+        if (host_name != NULL) {
+            file = new ifstream(host_name, ios::in | ios::binary);
+            error = file->fail();
+        }
+    }
+#endif
 }
 
 CDROM_Interface_Image::BinaryFile::~BinaryFile()
 {
-	if (file) filestream_close(file);
-	file = NULL;
-	if (dos_file) DBP_DosFileClose(dos_file);
-	dos_file = NULL;
+	// Guard: only cleanup if needed
+	if (file == nullptr)
+		return;
+
+	delete file;
+	file = nullptr;
 }
 
-bool CDROM_Interface_Image::BinaryFile::read(Bit8u *buffer, int seek, int count)
+bool CDROM_Interface_Image::BinaryFile::read(uint8_t *buffer,int64_t offset, int count)
 {
-	if (dos_file) {
-		Bit64u pos = (Bit64u)seek;
-		if (!DBP_DosFileSeek(dos_file, &pos, SEEK_SET)) return false;
-		return DBP_DosFileRead(dos_file, buffer, (Bit64u)count) == (Bit64u)count;
-	}
-	if (!file) return false;
-	if (filestream_seek(file, seek, RETRO_VFS_SEEK_POSITION_START) < 0)
-		return false;
-	return filestream_read(file, buffer, count) == (int64_t)count;
+    if (!seek(offset)) return false;
+	file->seekg((streampos)offset, ios::beg);
+	file->read((char*)buffer, count);
+	return !(file->fail());
 }
 
-int CDROM_Interface_Image::BinaryFile::getLength()
+int64_t CDROM_Interface_Image::BinaryFile::getLength()
 {
-	int64_t length;
-	if (dos_file) {
-		Bit64u end = 0;
-		if (!DBP_DosFileSeek(dos_file, &end, SEEK_END)) return -1;
-		return (int)end;
-	}
-	if (!file) return -1;
-	length = filestream_get_size(file);
-	if (length < 0) return -1;
-	return (int)length;
+	file->seekg(0, ios::end);
+	int64_t length = (int64_t)file->tellg();
+	if (file->fail()) return -1;
+	return length;
 }
 
-#if defined(C_SDL_SOUND)
+uint16_t CDROM_Interface_Image::BinaryFile::getEndian()
+{
+	// Image files are read into native-endian byte-order
+	#if defined(WORDS_BIGENDIAN)
+	return AUDIO_S16MSB;
+	#else
+	return AUDIO_S16LSB;
+	#endif
+}
+
+bool CDROM_Interface_Image::BinaryFile::seek(int64_t offset)
+{
+	const auto pos = static_cast<std::streamoff>(offset);
+	if (file->tellg() == pos)
+		return true;
+
+	file->seekg(pos, std::ios::beg);
+
+	// If the first seek attempt failed, then try harder
+	if (file->fail()) {
+		file->clear();                   // clear fail and eof bits
+		file->seekg(0, std::ios::beg);   // "I have returned."
+		file->seekg(pos, std::ios::beg); // "It will be done."
+	}
+	return !file->fail();
+}
+
+uint16_t CDROM_Interface_Image::BinaryFile::decode(uint8_t *buffer)
+{
+    if (static_cast<uint32_t>(file->tellg()) != audio_pos)
+		if (!seek(audio_pos)) return 0;
+
+	file->read((char*)buffer, chunkSize);
+    const uint16_t bytes_read = (uint16_t)file->gcount();
+    audio_pos += bytes_read;
+	return bytes_read;
+}
+
 CDROM_Interface_Image::AudioFile::AudioFile(const char *filename, bool &error)
+	: TrackFile(4096)
 {
-	Sound_AudioInfo desired = {AUDIO_S16, 2, 44100};
-	sample = Sound_NewSampleFromFile(filename, &desired, RAW_SECTOR_SIZE);
-	lastCount = RAW_SECTOR_SIZE;
-	lastSeek = 0;
-	error = (sample == NULL);
+	// Use the audio file's actual sample rate and number of channels as opposed to overriding
+	Sound_AudioInfo desired = {AUDIO_S16, 0, 0};
+	sample = Sound_NewSampleFromFile(filename, &desired, chunkSize);
+	if (sample) {
+		error = false;
+		std::string filename_only(filename);
+		filename_only = filename_only.substr(filename_only.find_last_of("\\/") + 1);
+		LOG_MSG("CDROM: Loaded %s [%d Hz %d-channel length %.1f min.]", filename_only.c_str(), this->getRate(), this->getChannels(), this->getLength()/10584000.0);
+	} else
+		error = true;
 }
 
 CDROM_Interface_Image::AudioFile::~AudioFile()
 {
+	// Guard to prevent double-free or nullptr free
+	if (sample == nullptr)
+		return;
+
 	Sound_FreeSample(sample);
+	sample = nullptr;
 }
 
-bool CDROM_Interface_Image::AudioFile::read(Bit8u *buffer, int seek, int count)
+/**
+ *  Seek takes in a Redbook CD-DA byte offset relative to the track's start
+ *  time and returns true if the seek succeeded.
+ * 
+ *  When dealing with a raw bin/cue file, this requested byte position maps
+ *  one-to-one with the bytes in raw binary image, as we see used in the
+ *  BinaryTrack::seek() function.  However, when dealing with codec-based
+ *  tracks, we need the codec's help to seek to the equivalent redbook position
+ *  within the track, regardless of the track's sampling rate, bit-depth,
+ *  or number of channels.  To do this, we convert the byte offset to a
+ *  time-offset, and use the Sound_Seek() function to move the read position.
+ */
+bool CDROM_Interface_Image::AudioFile::seek(int64_t offset)
 {
-	if (lastCount != count) {
-		int success = Sound_SetBufferSize(sample, count);
-		if (!success) return false;
-	}
-	if (lastSeek != (seek - count)) {
-		int success = Sound_Seek(sample, (int)((double)(seek) / 176.4f));
-		if (!success) return false;
-	}
-	lastSeek = seek;
-	int bytes = Sound_Decode(sample);
-	if (bytes < count) {
-		memcpy(buffer, sample->buffer, bytes);
-		memset(buffer + bytes, 0, count - bytes);
-	} else {
-		memcpy(buffer, sample->buffer, count);
-	}
-	
-	return !(sample->flags & SOUND_SAMPLEFLAG_ERROR);
+	#ifdef DEBUG
+	const auto begin = std::chrono::steady_clock::now();
+	#endif
+
+	if (audio_pos == (uint32_t)offset) {
+#ifdef DEBUG
+		LOG_MSG("CDROM: seek to %u avoided with position-tracking", offset);
+#endif
+		return true;
+    }
+
+	// Convert the byte-offset to a time offset (milliseconds)
+	const bool result = Sound_Seek(sample, lround(offset/176.4f));
+	audio_pos = result ? (uint32_t)offset : UINT32_MAX;
+
+	#ifdef DEBUG
+	const auto end = std::chrono::steady_clock::now();
+	LOG_MSG("%s CDROM: seek(%u) took %f ms", get_time(), offset, chrono::duration <double, milli> (end - begin).count());
+	#endif
+
+	return result;
 }
 
-int CDROM_Interface_Image::AudioFile::getLength()
+uint16_t CDROM_Interface_Image::AudioFile::decode(uint8_t *buffer)
 {
-#ifdef __LIBRETRO__
-	return lround(Sound_Duration(sample) * 176.4f);
+	const uint16_t bytes = Sound_Decode(sample);
+    audio_pos += bytes;
+	memcpy(buffer, sample->buffer, bytes);
+	return bytes;
+}
+
+uint16_t CDROM_Interface_Image::AudioFile::getEndian()
+{
+	return sample ? sample->actual.format : AUDIO_S16SYS;
+}
+
+uint32_t CDROM_Interface_Image::AudioFile::getRate()
+{
+	uint32_t rate(0);
+	if (sample) {
+		rate = sample->actual.rate;
+	}
+	return rate;
+}
+
+uint8_t CDROM_Interface_Image::AudioFile::getChannels()
+{
+	uint8_t channels(0);
+	if (sample) {
+		channels = sample->actual.channels;
+	}
+	return channels;
+}
+
+int64_t CDROM_Interface_Image::AudioFile::getLength()
+{
+	int64_t length(-1);
+
+	// GetDuration returns milliseconds ... but getLength needs Red Book bytes.
+	const int duration_ms = Sound_GetDuration(sample);
+	if (duration_ms > 0) {
+		// ... so convert ms to "Red Book bytes" by multiplying with 176.4f,
+		// which is 44,100 samples/second * 2-channels * 2 bytes/sample
+		// / 1000 milliseconds/second
+		length = (int64_t)round(duration_ms * 176.4f);
+	}
+    #ifdef DEBUG
+    LOG_MSG("%s CDROM: AudioFile::getLength is %ld bytes", get_time(), length);
+    #endif
+
+	return length;
+}
+
+CDROM_Interface_Image::CHDFile::CHDFile(const char* filename, bool& error)
+    :TrackFile(RAW_SECTOR_SIZE) // CDAudioCallBack needs 2352
+{
+    error = chd_open(filename, CHD_OPEN_READ, NULL, &this->chd) != CHDERR_NONE;
+    if (!error) {
+        this->header           = chd_get_header(this->chd);
+        this->hunk_buffer      = new uint8_t[this->header->hunkbytes];
+        this->hunk_buffer_next = new uint8_t[this->header->hunkbytes];
+    }
+}
+
+CDROM_Interface_Image::CHDFile::~CHDFile()
+{
+    // Guard: only cleanup if needed
+    if (this->chd) {
+        chd_close(this->chd);
+        this->chd = nullptr;
+    }
+
+    if (this->hunk_buffer) {
+        delete[] this->hunk_buffer;
+        this->hunk_buffer = nullptr;
+    }
+
+#if !defined(HX_DOS) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
+    if (this->hunk_thread) {
+        this->hunk_thread->join();
+        delete hunk_thread;
+        this->hunk_thread = nullptr;
+    }
+#endif
+}
+
+#if !defined(HX_DOS) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
+void hunk_thread_func(chd_file* chd, int hunk_index, uint8_t* buffer, bool* error)
+{
+    // loads one hunk into buffer
+    *error = chd_read(chd, hunk_index, buffer) != CHDERR_NONE;
+}
+#endif
+
+bool CDROM_Interface_Image::CHDFile::read(uint8_t* buffer,int64_t offset, int count)
+{
+    // we can not read more than a single sector currently
+    if (count > RAW_SECTOR_SIZE) {
+        return false;
+    }
+
+    uint64_t needed_hunk = (uint64_t)offset / (uint64_t)this->header->hunkbytes;
+
+    // EOF
+    if (needed_hunk > this->header->totalhunks) {
+        return false;
+    }
+
+    // read new hunk if needed
+    if ((int)needed_hunk != this->hunk_buffer_index) {
+#if defined(HX_DOS) || defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR)
+        if (chd_read(this->chd, needed_hunk, this->hunk_buffer) != CHDERR_NONE)
+            return false;
 #else
-	int time = 1;
-	int shift = 0;
-	if (!(sample->flags & SOUND_SAMPLEFLAG_CANSEEK)) return -1;
-	
-	while (true) {
-		int success = Sound_Seek(sample, (unsigned int)(shift + time));
-		if (!success) {
-			if (time == 1) return lround((double)shift * 176.4f);
-			shift += time >> 1;
-			time = 1;
-		} else {
-			if (time > ((numeric_limits<int>::max() - shift) / 2)) return -1;
-			time = time << 1;
-		}
-	}
+        // make sure our thread is done
+        if (this->hunk_thread) this->hunk_thread->join();
+
+        // can we use our prefetched hunk
+        if (((int)needed_hunk == (this->hunk_buffer_index + 1)) && (!this->hunk_thread_error)) {
+            // swap pointers and we're good :)
+            std::swap(this->hunk_buffer, this->hunk_buffer_next);
+
+        } else {
+            // read new hunk
+            bool error = true;
+            hunk_thread_func(this->chd, (int)needed_hunk, this->hunk_buffer, &error);
+            if (error) {
+                return false;
+            }
+        }
+#endif
+
+        this->hunk_buffer_index = (int)needed_hunk;
+
+#if !defined(HX_DOS) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
+        // prefetch: let our thread decode the next hunk
+        if (hunk_thread) delete this->hunk_thread;
+        this->hunk_thread = new std::thread(
+            [this, needed_hunk]() {
+                hunk_thread_func(this->chd, (int)(needed_hunk + 1), this->hunk_buffer_next, &this->hunk_thread_error);
+            }
+        );
+#endif
+    }
+
+    // copy data
+    // the overlying read code thinks there is a sync header
+    // so for 2048 sector size images we need to subtract 16 from the offset to account for the missing sync header
+    uint8_t* source = this->hunk_buffer + ((uint64_t)offset - (uint64_t)needed_hunk * this->header->hunkbytes) - ((uint64_t)16 * this->skip_sync);
+    memcpy(buffer, source, min(count, RAW_SECTOR_SIZE));
+
+    return true;
+}
+
+int64_t CDROM_Interface_Image::CHDFile::getLength()
+{
+    return this->header->logicalbytes;
+}
+
+uint16_t CDROM_Interface_Image::CHDFile::getEndian()
+{
+    // CHD: no idea about this, changing this did not fix the cd audio noise
+    // Image files are read into native-endian byte-order
+#if defined(WORDS_BIGENDIAN)
+    return AUDIO_S16MSB;
+#else
+    return AUDIO_S16LSB;
 #endif
 }
-#endif
+
+bool CDROM_Interface_Image::CHDFile::seek(int64_t offset)
+{
+    // only checks if seek range is valid ? only used for audio ?
+    // only used by PlayAudioSector ?
+    if ((uint32_t)((uint64_t)offset / this->header->hunkbytes) < this->header->hunkcount) {
+        return true;
+    } else {
+        return false;
+    }
+}
+
+static void Endian_A16_Swap(void* src, uint32_t nelements)
+{
+    uint32_t i;
+    uint8_t* nsrc = (uint8_t*)src;
+
+    for (i = 0; i < nelements; i++)
+    {
+        uint8_t tmp = nsrc[i * 2];
+
+        nsrc[i * 2] = nsrc[i * 2 + 1];
+        nsrc[i * 2 + 1] = tmp;
+    }
+}
+
+uint16_t CDROM_Interface_Image::CHDFile::decode(uint8_t* buffer)
+{
+    // reads one sector of CD audio ?
+
+    assert(this->audio_pos % 2448 == 0);
+
+    if (this->read(buffer, this->audio_pos, RAW_SECTOR_SIZE)) {
+        // chd uses 2448
+        this->audio_pos += 2448;
+
+        // no idea if other platforms need this but on windows this is needed or there is only noise
+        Endian_A16_Swap(buffer, 588 * 2);
+
+        // we only read the raw audio nothing else
+        return RAW_SECTOR_SIZE;
+    }
+    return 0;
+}
 
 // initialize static members
 int CDROM_Interface_Image::refCount = 0;
-CDROM_Interface_Image* CDROM_Interface_Image::images[26] = {};
-CDROM_Interface_Image::imagePlayer CDROM_Interface_Image::player = {
-	NULL, NULL, NULL, {0}, 0, 0, 0, false, false, false, { {0,0,0,0},{0,0,0,0} } };
+CDROM_Interface_Image::imagePlayer CDROM_Interface_Image::player;
 
-	
-CDROM_Interface_Image::CDROM_Interface_Image(Bit8u subUnit)
-                      :subUnit(subUnit)
+CDROM_Interface_Image::CDROM_Interface_Image(uint8_t subUnit)
 {
-	images[subUnit] = this;
+	class_id = ID_IMAGE;
+	this->subUnit = subUnit;
 	if (refCount == 0) {
-		player.mutex = SDL_CreateMutex();
-		if (!player.channel) {
-			player.channel = MIXER_AddChannel(&CDAudioCallBack, 44100, "CDAUDIO");
+		if (player.channel == NULL) {
+			// channel is kept dormant except during cdrom playback periods
+			player.channel = MIXER_AddChannel(&CDAudioCallBack, 0, "CDAUDIO");
+			player.channel->Enable(false);
+			// LOG_MSG("CDROM: Initialized with %d-byte circular buffer", AUDIO_DECODE_BUFFER_SIZE);
 		}
-		player.channel->Enable(true);
 	}
 	refCount++;
 }
@@ -188,27 +501,41 @@ CDROM_Interface_Image::~CDROM_Interface_Image()
 	refCount--;
 	if (player.cd == this) player.cd = NULL;
 	ClearTracks();
+	// Stop playback before wiping out the CD Player
 	if (refCount == 0) {
-		SDL_DestroyMutex(player.mutex);
-		player.channel->Enable(false);
+		StopAudio();
+		MIXER_DelChannel(player.channel);
+		player.channel = NULL;
+		// LOG_MSG("CDROM: Audio channel freed");
 	}
 }
 
-void CDROM_Interface_Image::InitNewMedia()
+extern bool qmount;
+bool CDROM_Interface_Image::SetDevice(const char* path, int forceCD)
 {
-}
+	(void)forceCD;//UNUSED
+	const bool result = LoadCueSheet(path) || LoadCloneCDSheet(path) || LoadIsoFile(path) || LoadChdFile(path);
+	if (!result && !qmount) {
+		// print error message on dosbox-x console
+		char buf[MAX_LINE_LENGTH];
+		snprintf(buf, MAX_LINE_LENGTH, "Could not load image file: %s\r\n", path);
+		uint16_t size = (uint16_t)strlen(buf);
+		DOS_WriteFile(STDOUT, (uint8_t*)buf, &size);
+	}
 
-bool CDROM_Interface_Image::SetDevice(char* path, int /*forceCD*/)
-{
-	if (LoadCueSheet(path)) return true;
-	if (LoadIsoFile(path)) return true;
-	
-	// print error message on dosbox console
-	char buf[MAX_LINE_LENGTH];
-	snprintf(buf, MAX_LINE_LENGTH, "Could not load image file: %s\r\n", path);
-	Bit16u size = (Bit16u)strlen(buf);
-	DOS_WriteFile(STDOUT, (Bit8u*)buf, &size);
-	return false;
+    int datatracks=0, audiotracks=0;
+    for(const auto& track : tracks) {
+        if(track.attr == 0x40) {
+            datatracks++;
+        }
+        else if(track.attr == 0) {
+            audiotracks++;
+        }
+    }
+    LOG_MSG("CDROM: Image loaded No. of data tracks=%d, audio tracks=%d",
+        datatracks, audiotracks-1
+        );
+    return result;
 }
 
 bool CDROM_Interface_Image::GetUPC(unsigned char& attr, char* upc)
@@ -223,6 +550,17 @@ bool CDROM_Interface_Image::GetAudioTracks(int& stTrack, int& end, TMSF& leadOut
 	stTrack = 1;
 	end = (int)(tracks.size() - 1);
 	FRAMES_TO_MSF(tracks[tracks.size() - 1].start + 150, &leadOut.min, &leadOut.sec, &leadOut.fr);
+
+	#ifdef DEBUG
+	LOG_MSG("%s CDROM: GetAudioTracks, stTrack=%d, end=%d, leadOut.min=%d, leadOut.sec=%d, leadOut.fr=%d",
+      get_time(),
+      stTrack,
+      end,
+	  leadOut.min,
+	  leadOut.sec,
+	  leadOut.fr);
+	#endif
+
 	return true;
 }
 
@@ -231,6 +569,18 @@ bool CDROM_Interface_Image::GetAudioTrackInfo(int track, TMSF& start, unsigned c
 	if (track < 1 || track > (int)tracks.size()) return false;
 	FRAMES_TO_MSF(tracks[track - 1].start + 150, &start.min, &start.sec, &start.fr);
 	attr = tracks[track - 1].attr;
+
+	#ifdef DEBUG
+	LOG_MSG("%s CDROM: GetAudioTrackInfo track=%d MSF %02d:%02d:%02d, attr=%u",
+	  get_time(),
+	  track,
+	  start.min,
+	  start.sec,
+	  start.fr,
+	  attr
+	);
+	#endif
+
 	return true;
 }
 
@@ -243,6 +593,32 @@ bool CDROM_Interface_Image::GetAudioSub(unsigned char& attr, unsigned char& trac
 	index = 1;
 	FRAMES_TO_MSF(player.currFrame + 150, &absPos.min, &absPos.sec, &absPos.fr);
 	FRAMES_TO_MSF(player.currFrame - tracks[track - 1].start, &relPos.min, &relPos.sec, &relPos.fr);
+	if(IS_PC98_ARCH && player.playbackRemaining == 0 && RunningProgram == "ITP") {
+		// POLICENAUTS
+		// It freeze at the end of the Konami logo or opening.
+		// It seems that the end of CD-DA output is checked by the time and frame of the current track,
+		// but the time and frame values of the current track do not seem to be correct.
+		// For now, this is handled by returning an error when the CD-DA output is finished.
+		return false;
+	}
+
+	#ifdef DEBUG
+	LOG_MSG("%s CDROM: GetAudioSub attr=%u, track=%u, index=%u", get_time(), attr, track, index);
+
+	LOG_MSG("%s CDROM: GetAudioSub absolute offset (%d), MSF=%d:%d:%d",
+      get_time(),
+	  player.currFrame + 150,
+	  absPos.min,
+	  absPos.sec,
+	  absPos.fr);
+	LOG_MSG("%s CDROM: GetAudioSub relative offset (%d), MSF=%d:%d:%d",
+      get_time(),
+	  player.currFrame - tracks[track - 1].start,
+	  relPos.min,
+	  relPos.sec,
+	  relPos.fr);
+	#endif
+
 	return true;
 }
 
@@ -250,6 +626,11 @@ bool CDROM_Interface_Image::GetAudioStatus(bool& playing, bool& pause)
 {
 	playing = player.isPlaying;
 	pause = player.isPaused;
+
+	#ifdef DEBUG
+	LOG_MSG("%s CDROM: GetAudioStatus playing=%d, paused=%d", get_time(), playing, pause);
+	#endif
+
 	return true;
 }
 
@@ -258,33 +639,122 @@ bool CDROM_Interface_Image::GetMediaTrayStatus(bool& mediaPresent, bool& mediaCh
 	mediaPresent = true;
 	mediaChanged = false;
 	trayOpen = false;
+
+	#ifdef DEBUG
+	LOG_MSG("%s CDROM: GetMediaTrayStatus present=%d, changed=%d, open=%d", get_time(), mediaPresent, mediaChanged, trayOpen);
+	#endif
+
 	return true;
 }
 
-bool CDROM_Interface_Image::PlayAudioSector(unsigned long start,unsigned long len)
+bool CDROM_Interface_Image::PlayAudioSector(unsigned long start, unsigned long len)
 {
-	// We might want to do some more checks. E.g valid start and length
-	SDL_mutexP(player.mutex);
-	player.cd = this;
-	player.bufLen = 0;
-	player.currFrame = start;
-	player.targetFrame = start + len;
+	bool is_playable(false);
 	int track = GetTrack(start) - 1;
-	if(track >= 0 && tracks[track].attr == 0x40) {
-		LOG(LOG_MISC,LOG_WARN)("Game tries to play the data track. Not doing this");
-		player.isPlaying = false;
-		//Unclear wether return false should be here. 
-		//specs say that this function returns at once and games should check the status wether the audio is actually playing
-		//Real drives either fail or succeed as well
-	} else player.isPlaying = true;
-	player.isPaused = false;
-	SDL_mutexV(player.mutex);
-	return true;
+    int end = (int)(tracks.size() - 1);
+
+    // The CDROM Red Book standard allows up to 99 tracks, which includes the data track
+	if ( track < 0 || track > 99 )
+		LOG_MSG("CDROM: Tried to load track #%d, which is invalid", track);
+
+	// Attempting to play zero sectors is a no-op
+	else if (len == 0)
+		LOG_MSG("CDROM: Tried to play zero sectors, skipping");
+
+	// The maximum storage achieved on a CDROM was ~900MB or just under 100 minutes
+	// with overburning, so use this threshold to sanity-check the start sector.
+	else if (start > 450000)
+		LOG_MSG("CDROM: Tried to read sector %lu, which is beyond the 100-minute maximum of a CDROM", start);
+
+	// We can't play audio from a data track (as it would result in garbage/static)
+	else if(track >= 0 && tracks[track].attr == 0x40)
+		LOG_MSG("CDROM: Tried to play the data track. Not doing this track, attr = [%d, %d, %d]", (int)start, (int)track, (int)tracks[track].attr);
+
+    else if(track > end)
+        LOG_MSG("CDROM: Tried to load track #  % d, which does not exist in cue sheet", track);
+
+    else if (tracks[track].file == NULL)
+        LOG_MSG("CDROM: Tried to load track #  % d, but corresponding audio file not found", track);
+
+	// Checks passed, setup the audio stream
+	else {
+        TrackFile* trackFile = tracks[track].file;
+        uint32_t offset;
+		// Convert the playback start sector to a time offset (milliseconds) relative to the track
+        offset = tracks[track].skip +
+            ((start > tracks[track].start) ? (start - tracks[track].start) * tracks[track].sectorSize : 0);
+            // Hack: sometimes start < tracks[track].start makes offset a negative value, which can result inadequate offset values
+        if(tracks[track].length - start + tracks[track].start < 50) {
+            track++;
+            offset = (uint32_t)tracks[track].skip;
+            LOG_MSG("CDROM: Fall in to track # %d since offset close to next track", track);
+            // Hack: sometimes games points to the sector close to the end of previous track
+            //       rather than the start of target track, so go to the target track in such case.
+        }
+    
+        is_playable = trackFile->seek(offset);
+		// only initialize the player elements if our track is playable
+		if (is_playable) {
+            trackFile->setAudioPosition(offset);
+			const uint8_t channels = trackFile->getChannels();
+			const uint32_t rate = trackFile->getRate();
+
+			player.cd = this;
+			player.trackFile = trackFile;
+            player.currentTrackIdx = track;
+			player.startFrame = start;
+			player.currFrame = start;
+			player.numFrames = len;
+			player.bufferPos = 0;
+			player.bufferConsumed = 0;
+			player.isPlaying = true;
+			player.isPaused = false;
+
+			if ( (!IS_BIGENDIAN && trackFile->getEndian() == AUDIO_S16SYS) ||
+			     ( IS_BIGENDIAN && trackFile->getEndian() != AUDIO_S16SYS) )
+				player.addSamples = channels ==  2  ? &MixerChannel::AddSamples_s16 \
+				                                    : &MixerChannel::AddSamples_m16;
+			else
+				player.addSamples = channels ==  2  ? &MixerChannel::AddSamples_s16_nonnative \
+				                                    : &MixerChannel::AddSamples_m16_nonnative;
+
+			const float bytesPerMs = (float)(rate * channels * 2 / 1000.0);
+			player.playbackTotal = lround(len * tracks[track].sectorSize * bytesPerMs / 176.4);
+			player.playbackRemaining = player.playbackTotal;
+
+            LOG_MSG("CDROM: Playing track # %d %.1f min.-mark", tracks[track].number, offset * (1 / 10584000.0));
+
+			#ifdef DEBUG
+            LOG_MSG(
+			   "CDROM: Playing track %d at %.1f KHz %d-channel at start sector %lu (%.1f minute-mark), seek %u (skip=%d,dstart=%d,secsize=%d), for %lu sectors (%.1f seconds)",
+			   track,
+			   rate/1000.0,
+			   channels,
+			   start,
+			   offset * (1/10584000.0),
+			   offset,
+			   tracks[track].skip,
+			   tracks[track].start,
+			   tracks[track].sectorSize,
+			   len,
+			   player.playbackRemaining / (1000 * bytesPerMs)
+			);
+			#endif
+
+			// start the channel!
+			player.channel->SetFreq(rate);
+			player.channel->Enable(true);
+		}
+	}
+	if (!is_playable) StopAudio();
+	return is_playable;
 }
 
 bool CDROM_Interface_Image::PauseAudio(bool resume)
 {
 	player.isPaused = !resume;
+	if (player.channel)
+		player.channel->Enable(resume);
 	return true;
 }
 
@@ -292,21 +762,31 @@ bool CDROM_Interface_Image::StopAudio(void)
 {
 	player.isPlaying = false;
 	player.isPaused = false;
+	if (player.channel)
+		player.channel->Enable(false);
 	return true;
 }
 
 void CDROM_Interface_Image::ChannelControl(TCtrl ctrl)
 {
+	// Guard: Bail if our mixer channel hasn't been allocated
+	if (!player.channel)
+		return;
+
 	player.ctrlUsed = (ctrl.out[0]!=0 || ctrl.out[1]!=1 || ctrl.vol[0]<0xfe || ctrl.vol[1]<0xfe);
 	player.ctrlData = ctrl;
+
+	// Adjust the volume of our mixer channel as defined by the application
+	player.channel->SetScale(static_cast<float>(ctrl.vol[0]),  // left vol
+	                         static_cast<float>(ctrl.vol[1])); // right vol
 }
 
 bool CDROM_Interface_Image::ReadSectors(PhysPt buffer, bool raw, unsigned long sector, unsigned long num)
 {
 	int sectorSize = raw ? RAW_SECTOR_SIZE : COOKED_SECTOR_SIZE;
 	Bitu buflen = num * sectorSize;
-	Bit8u* buf = new Bit8u[buflen];
-	
+	uint8_t* buf = new uint8_t[buflen];
+
 	bool success = true; //Gobliiins reads 0 sectors
 	for(unsigned long i = 0; i < num; i++) {
 		success = ReadSector(&buf[i * sectorSize], raw, sector + i);
@@ -315,100 +795,237 @@ bool CDROM_Interface_Image::ReadSectors(PhysPt buffer, bool raw, unsigned long s
 
 	MEM_BlockWrite(buffer, buf, buflen);
 	delete[] buf;
+	return success;
+}
+
+bool CDROM_Interface_Image::ReadSectorsHost(void *buffer, bool raw, unsigned long sector, unsigned long num)
+{
+	Bitu sectorSize = raw ? RAW_SECTOR_SIZE : COOKED_SECTOR_SIZE;
+	uint8_t* buf = (uint8_t*)buffer;
+	bool success = true; //Gobliiins reads 0 sectors
+	for(unsigned long i = 0; i < num; i++) {
+		success = ReadSector(&buf[i * sectorSize], raw, sector + i);
+		if (!success) break;
+		if (raw && buf[i * sectorSize + 2068] && sector < tracks[0].length && !tracks[0].mode2) {
+			// ECMA-130: The Intermediate field shall consist of 8 (00)-bytes recorded in positions 2068 to 2075
+			// We report a non-zero value as a sector read error. This is to satisfy copy protection checks which expect certain sectors to be bad.
+			// Some raw CD image formats represent bad sectors on the original media by filling up the entire sector beyond the header with a dummy byte like 0x55.
+			return false;
+		}
+	}
 
 	return success;
 }
 
-bool CDROM_Interface_Image::LoadUnloadMedia(bool /*unload*/)
+bool CDROM_Interface_Image::LoadUnloadMedia(bool unload)
 {
+	(void)unload; // unused by part of the API
 	return true;
 }
 
-int CDROM_Interface_Image::GetTrack(int sector)
+int CDROM_Interface_Image::GetTrack(unsigned long sector)
 {
-	vector<Track>::iterator i = tracks.begin();
+/*  vector<Track>::iterator i = tracks.begin();
 	vector<Track>::iterator end = tracks.end() - 1;
-	
+
 	while(i != end) {
 		Track &curr = *i;
 		Track &next = *(i + 1);
 		if (curr.start <= sector && sector < next.start) return curr.number;
-		i++;
+        i++;
 	}
-	return -1;
+*/
+    int end = tracks.size() - 1;
+    int i = 0;
+    while(i < end) {
+        if((tracks[i].pregap ? tracks[i].pregap : tracks[i].start) <= sector && sector < (tracks[i + 1].pregap ? tracks[i+1].pregap : tracks[i+1].start)) {
+            //LOG_MSG("CDROM: GetTrack sector=%d start %d next %d number %d", sector, tracks[i].pregap, tracks[i+1].pregap, tracks[i].number);
+            return tracks[i].number;
+        }
+        i++;
+    }
+    return -1;
 }
 
-bool CDROM_Interface_Image::ReadSector(Bit8u *buffer, bool raw, unsigned long sector)
+bool CDROM_Interface_Image::ReadSector(uint8_t *buffer, bool raw, unsigned long sector)
 {
-	int track = GetTrack(sector) - 1;
-	if (track < 0) return false;
-	
-	int seek = tracks[track].skip + (sector - tracks[track].start) * tracks[track].sectorSize;
+	const int track = GetTrack(sector)-1;
+    // LOG_MSG("CDROM: Readsector sector=%d, track=%d", sector, track);
+    if (track < 0) return false;
+    int64_t seek = (int64_t)(tracks[track].skip + (sector - tracks[track].start) * tracks[track].sectorSize);
 	int length = (raw ? RAW_SECTOR_SIZE : COOKED_SECTOR_SIZE);
 	if (tracks[track].sectorSize != RAW_SECTOR_SIZE && raw) return false;
-	if (tracks[track].sectorSize == RAW_SECTOR_SIZE && !tracks[track].mode2 && !raw) seek += 16;
+	if ((tracks[track].sectorSize == RAW_SECTOR_SIZE || tracks[track].sectorSize == 2448) && !tracks[track].mode2 && !raw) seek += 16;
 	if (tracks[track].mode2 && !raw) seek += 24;
 
+	// LOG_MSG("CDROM: ReadSector track=%d, desired raw=%s, sector=%ld, length=%d", track, raw ? "true":"false", sector, length);
 	return tracks[track].file->read(buffer, seek, length);
+}
+
+bool CDROM_Interface_Image::PlayNextAudioTrack(void)
+{
+    const int totalTracks = (int)tracks.size() - 1; 
+    for(int i = player.currentTrackIdx + 1; i < totalTracks; i++) {
+        if(tracks[i].attr != 0x40 && tracks[i].file != nullptr) {
+            return player.cd->PlayAudioSector(tracks[i].start, tracks[i].length);
+        }
+    }
+
+    // No more playable tracks, so stop playback
+    player.cd->StopAudio();
+    return false;
 }
 
 void CDROM_Interface_Image::CDAudioCallBack(Bitu len)
 {
-	len *= 4;       // 16 bit, stereo
-	if (!len) return;
-	if (!player.isPlaying || player.isPaused) {
-		player.channel->AddSilence();
-		return;
-	}
-	
-	SDL_mutexP(player.mutex);
-	while (player.bufLen < (Bits)len) {
-		bool success;
-		if (player.targetFrame > player.currFrame)
-			success = player.cd->ReadSector(&player.buffer[player.bufLen], true, player.currFrame);
-		else success = false;
-		
-		if (success) {
-			player.currFrame++;
-			player.bufLen += RAW_SECTOR_SIZE;
-		} else {
-			memset(&player.buffer[player.bufLen], 0, len - player.bufLen);
-			player.bufLen = len;
-			player.isPlaying = false;
+	// Our member object "playbackRemaining" holds the
+	// exact number of stream-bytes we need to play before meeting the
+	// DOS program's desired playback duration in sectors. We simply
+	// decrement this counter each callback until we're done.
+	if (len == 0 || !player.isPlaying || player.isPaused) return;
+
+
+	// determine bytes per request (16-bit samples)
+	const uint8_t channels = player.trackFile->getChannels();
+	const uint8_t bytes_per_request = channels * 2;
+	uint16_t total_requested = (uint16_t)(len * bytes_per_request);
+
+	while (total_requested > 0) {
+		uint16_t requested = total_requested;
+
+		// Every now and then the callback wants a big number of bytes,
+		// which can exceed our circular buffer. In these cases we need
+		// read through as many iteration of our circular buffer as needed.
+		if (total_requested > AUDIO_DECODE_BUFFER_SIZE) {
+			requested = AUDIO_DECODE_BUFFER_SIZE;
+			total_requested -= AUDIO_DECODE_BUFFER_SIZE;
 		}
-	}
-	if (player.ctrlUsed) {
-		Bit16s sample0,sample1;
-		Bit16s * samples=(Bit16s *)&player.buffer;
-		for (Bitu pos=0;pos<len/4;pos++) {
-#if defined(WORDS_BIGENDIAN)
-			sample0=(Bit16s)host_readw((HostPt)&samples[pos*2+player.ctrlData.out[0]]);
-			sample1=(Bit16s)host_readw((HostPt)&samples[pos*2+player.ctrlData.out[1]]);
-#else
-			sample0=samples[pos*2+player.ctrlData.out[0]];
-			sample1=samples[pos*2+player.ctrlData.out[1]];
-#endif
-			samples[pos*2+0]=(Bit16s)(sample0*player.ctrlData.vol[0]/255.0);
-			samples[pos*2+1]=(Bit16s)(sample1*player.ctrlData.vol[1]/255.0);
+		else {
+			total_requested = 0;
 		}
-#if defined(WORDS_BIGENDIAN)
-		player.channel->AddSamples_s16(len/4,(Bit16s *)player.buffer);
-	} else	player.channel->AddSamples_s16_nonnative(len/4,(Bit16s *)player.buffer);
+
+		// Three scenarios in order of probability:
+		//
+		// 1. Consume: If our decoded circular buffer is sufficiently filled to
+		//	     satisfy the requested size, then feed the callback with
+		//	     the requested number of bytes.
+		//
+		// 2. Wrap: If we've decoded and consumed to edge of our buffer, then
+		//	     we need to wrap any remaining decoded-but-not-consumed
+		//	     samples back around to the front of the buffer.
+		//
+		// 3. Fill: When out circular buffer is too depleted to satisfy the
+		//	     requested size, then perform chunked-decode reads from
+		//	     the audio-codec to either fill our buffer or satisfy our
+		//	     remaining playback - whichever is smaller.
+		//
+		while (true) {
+
+			// 1. Consume
+			// ==========
+			if (player.bufferPos - player.bufferConsumed >= requested) {
+				if (player.ctrlUsed) {
+					for (uint8_t i=0; i < channels; i++) {
+						int16_t  sample;
+						int16_t* samples = (int16_t*)&player.buffer[player.bufferConsumed];
+						for (Bitu pos = 0; pos < requested / bytes_per_request; pos++) {
+							#if defined(WORDS_BIGENDIAN)
+							sample = (int16_t)host_readw((HostPt) & samples[pos * 2 + player.ctrlData.out[i]]);
+							#else
+							sample = samples[pos * 2 + player.ctrlData.out[i]];
+							#endif
+							samples[pos * 2 + i] = (int16_t)(sample * player.ctrlData.vol[i] / 255.0);
+						}
+					}
+				}
+				// uses either the stereo or mono and native or nonnative AddSamples call assigned during construction
+				(player.channel->*player.addSamples)(requested / bytes_per_request, (int16_t*)(player.buffer + player.bufferConsumed) );
+				player.bufferConsumed += requested;
+
+				player.playbackRemaining -= requested;
+				if (player.playbackRemaining < 0)
+					player.playbackRemaining = 0;
+
+				// Games can query the current Red Book MSF frame-position, so we keep that up-to-date here.
+				// We scale the final number of frames by the percent complete, which
+				// avoids having to keep track of the equivalent number of Red Book frames
+				// read (which would involve converting the compressed streams data-rate into
+				// CDROM Red Book rate, which is more work than simply scaling).
+				//
+				const float playbackPercentSoFar = static_cast<float>(player.playbackTotal - player.playbackRemaining) / player.playbackTotal;
+				player.currFrame = (uint32_t)(player.startFrame + ceil(player.numFrames * playbackPercentSoFar));
+				break;
+				// printProgress( (player.bufferPos - player.bufferConsumed)/(float)AUDIO_DECODE_BUFFER_SIZE, "consume");
+			}
+
+			// 2. Wrap
+			// =======
+			else {
+				memcpy(player.buffer,
+					   player.buffer + player.bufferConsumed,
+					   player.bufferPos - player.bufferConsumed);
+				player.bufferPos -= player.bufferConsumed;
+				player.bufferConsumed = 0;
+				// printProgress( (player.bufferPos - player.bufferConsumed)/(float)AUDIO_DECODE_BUFFER_SIZE, "wrap");
+			}
+
+			// 3. Fill
+			// =======
+			const uint16_t chunkSize = player.trackFile->chunkSize;
+			while(AUDIO_DECODE_BUFFER_SIZE - player.bufferPos >= chunkSize &&
+			      (player.bufferPos - player.bufferConsumed < player.playbackRemaining ||
+				   player.bufferPos - player.bufferConsumed < requested) ) {
+
+				const uint16_t decoded = player.trackFile->decode(player.buffer + player.bufferPos);
+				player.bufferPos += decoded;
+
+				// if we decoded less than expected, which could be due to EOF or if the CUE file specified
+				// an exact "INDEX 01 MIN:SEC:FRAMES" value but the compressed track is ever-so-slightly less than
+				// that specified, then simply pad with zeros.
+				const int16_t underDecode = chunkSize - decoded;
+				if (underDecode > 0) {
+
+                    #ifdef DEBUG
+					LOG_MSG("%s CDROM: Underdecoded by %d. Feeding mixer with zeros.", get_time(), underDecode);
+                    #endif
+
+					memset(player.buffer + player.bufferPos, 0, underDecode);
+					player.bufferPos += underDecode;
+
+                    const uint32_t rate = player.trackFile->getRate();
+                    const uint8_t channels = player.trackFile->getChannels();
+                    const int32_t bytesPerSec = rate * channels * 2;
+
+#if 0 // Dosbox-staging requires this for Alone in the Dark 2, but since it did work without it on DOSBox-X, we will disable this for now 
+                    const int32_t twoSecBytes = bytesPerSec * 2;
+
+                    if(player.playbackRemaining < twoSecBytes) {
 #else
-	}
-	player.channel->AddSamples_s16(len/4,(Bit16s *)player.buffer);
+                    if(player.playbackRemaining < bytesPerSec * 0.001) { // Stop playback if less than 1 ms remaining
 #endif
-	memmove(player.buffer, &player.buffer[len], player.bufLen - len);
-	player.bufLen -= len;
-	SDL_mutexV(player.mutex);
+                        player.cd->StopAudio();
+                    }
+                    else 
+                        player.cd->PlayNextAudioTrack();
+                    
+                    return;
+				}
+				// printProgress( (player.bufferPos - player.bufferConsumed)/(float)AUDIO_DECODE_BUFFER_SIZE, "fill");
+			} // end of fill-while
+		} // end of decode and fill loop
+	} // end while total_requested
+
+	if (player.playbackRemaining <= 0) {
+		player.cd->StopAudio();
+		// printProgress( (player.bufferPos - player.bufferConsumed)/(float)AUDIO_DECODE_BUFFER_SIZE, "stop");
+	}
 }
 
-bool CDROM_Interface_Image::LoadIsoFile(char* filename)
+bool CDROM_Interface_Image::LoadIsoFile(const char* filename)
 {
 	tracks.clear();
-	
 	// data track
-	Track track = {0, 0, 0, 0, 0, 0, false, NULL};
+	Track track = {0, 0, 0, 0, 0, 0, 0, false, NULL};
 	bool error;
 	track.file = new BinaryFile(filename, error);
 	if (error) {
@@ -418,25 +1035,34 @@ bool CDROM_Interface_Image::LoadIsoFile(char* filename)
 	}
 	track.number = 1;
 	track.attr = 0x40;//data
-	
+
 	// try to detect iso type
 	if (CanReadPVD(track.file, COOKED_SECTOR_SIZE, false)) {
 		track.sectorSize = COOKED_SECTOR_SIZE;
 		track.mode2 = false;
 	} else if (CanReadPVD(track.file, RAW_SECTOR_SIZE, false)) {
 		track.sectorSize = RAW_SECTOR_SIZE;
-		track.mode2 = false;		
+		track.mode2 = false;
 	} else if (CanReadPVD(track.file, 2336, true)) {
 		track.sectorSize = 2336;
-		track.mode2 = true;		
+		track.mode2 = true;
 	} else if (CanReadPVD(track.file, RAW_SECTOR_SIZE, true)) {
 		track.sectorSize = RAW_SECTOR_SIZE;
-		track.mode2 = true;		
-	} else return false;
-	
-	track.length = track.file->getLength() / track.sectorSize;
+		track.mode2 = true;
+	} else if (CanReadPVD(track.file, 2448, false)) {
+		track.sectorSize = 2448;
+		track.mode2 = false;
+	} else {
+        delete track.file;
+        track.file = NULL;
+		return false;
+	}
+    int64_t len=track.file->getLength();
+	track.length = (int)(len / track.sectorSize);
+	// LOG_MSG("LoadIsoFile: %s, track 1, 0x40, sectorSize=%d, mode2=%s", filename, track.sectorSize, track.mode2 ? "true":"false");
+
 	tracks.push_back(track);
-	
+
 	// leadout track
 	track.number = 2;
 	track.attr = 0;
@@ -444,28 +1070,46 @@ bool CDROM_Interface_Image::LoadIsoFile(char* filename)
 	track.length = 0;
 	track.file = NULL;
 	tracks.push_back(track);
-
 	return true;
 }
 
-bool CDROM_Interface_Image::CanReadPVD(TrackFile *file, int sectorSize, bool mode2)
+bool CDROM_Interface_Image::CanReadPVD(TrackFile *file, int sectorSize, bool mode2) const
 {
-	Bit8u pvd[COOKED_SECTOR_SIZE];
+	uint8_t pvd[COOKED_SECTOR_SIZE];
 	int seek = 16 * sectorSize;	// first vd is located at sector 16
-	if (sectorSize == RAW_SECTOR_SIZE && !mode2) seek += 16;
+	if ((sectorSize == RAW_SECTOR_SIZE || sectorSize == 2448) && !mode2) seek += 16;
 	if (mode2) seek += 24;
 	file->read(pvd, seek, COOKED_SECTOR_SIZE);
 	// pvd[0] = descriptor type, pvd[1..5] = standard identifier, pvd[6] = iso version (+8 for High Sierra)
-	return ((pvd[0] == 1 && !strncmp((char*)(&pvd[1]), "CD001", 5) && pvd[6] == 1) ||
-			(pvd[8] == 1 && !strncmp((char*)(&pvd[9]), "CDROM", 5) && pvd[14] == 1));
+	if ((pvd[0] == 1 && !strncmp((char*)(&pvd[1]), "CD001", 5) && pvd[6] == 1) ||
+		(pvd[8] == 1 && !strncmp((char*)(&pvd[9]), "CDROM", 5) && pvd[14] == 1))
+			return true; // At least ISO 9660 compliant
+
+#if !defined(OSFREE)
+	// Hm, maybe the ISO image is pure UDF
+	seek = 256 * sectorSize;	// anchor volume descriptor pointer at sector 256
+	if ((sectorSize == RAW_SECTOR_SIZE || sectorSize == 2448) && !mode2) seek += 16;
+	if (mode2) seek += 24;
+	file->read(pvd, seek, COOKED_SECTOR_SIZE);
+	{
+		UDFTagId aid;
+
+		if (aid.get(COOKED_SECTOR_SIZE,pvd)) {
+			if (aid.TagIdentifier == 2/*Anchor volume descriptor*/ || aid.TagLocation == 256)
+				return true; // The ISO image is pure UDF
+		}
+	}
+#endif
+
+	return false;
 }
 
 #if defined(WIN32)
 static string dirname(char * file) {
-	char * sep = strrchr(file, '\\');
-	if (sep == NULL)
+	char * sep = strrchr_dbcs(file, '\\');
+	if (sep == nullptr)
 		sep = strrchr(file, '/');
-	if (sep == NULL)
+	if (sep == nullptr)
 		return "";
 	else {
 		int len = (int)(sep - file);
@@ -476,64 +1120,293 @@ static string dirname(char * file) {
 }
 #endif
 
-bool CDROM_Interface_Image::LoadCueSheet(char *cuefile)
-{
-	Track track = {0, 0, 0, 0, 0, 0, false, NULL};
+struct ImageCCDEntry {
+	int		Point = -1;
+	int		Session = -1;
+	int		ADR = -1;
+	int		Control = -1;
+	int		TrackNo = -1;
+	int		AMin = -1,ASec = -1,AFrame = -1;
+	long		ALBA = -99999999/*can be -150*/,Zero = -1;
+	int		PMin = -1,PSec = -1,PFrame = -1;
+	long		PLBA = -99999999;
+};
+
+static void CloneCDEntryToTrack(CDROM_Interface_Image::Track &trk,ImageCCDEntry &ent) {
+	trk.number = ent.Point;
+	trk.sectorSize = RAW_SECTOR_SIZE;
+	if (ent.Control & 0x04) trk.attr = 0x40;//data
+	else trk.attr = 0x00;//audio
+	trk.start = ent.PLBA;
+}
+
+bool CDROM_Interface_Image::LoadCloneCDSheet(const char *cuefile) {
+	// If we're going to support CUE vs CCD vs anything else then this function must
+	// reject any file who's file extension is not .CCD
+	{
+		const char *s = strrchr(cuefile,'.');
+		if (!s) return false;
+		if (strcasecmp(s,".ccd")) return false;
+	}
+
+	enum {
+		NONE=0,
+		CLONECD,
+		DISC,
+		ENTRY
+	};
+
+	/* locate corresponding IMG file */
+	std::string imgfile;
+	{
+		const char *ext = strrchr(cuefile,'.');
+		if (!ext) return false;
+		imgfile = std::string(cuefile,(size_t)(ext-cuefile));
+		imgfile += ".img";
+//		LOG_MSG("CUE: %s",cuefile);
+//		LOG_MSG("IMG: %s",imgfile.c_str());
+	}
+
+	Track track = {0, 0, 0, 0, 0, 0, 0, false, NULL};
+	long leadOutLBA = -1;
+	ImageCCDEntry entry;
 	tracks.clear();
+	int mode=NONE;
 	int shift = 0;
 	int currPregap = 0;
 	int totalPregap = 0;
-	int prestart = 0;
+	int prestart = -1;
+	int Version=0;
+	//int Sessions=0;
+	int TocEntries=0;
+	bool isCloneCD=false;
+	int currentEntry = -1;
+	std::string currentSection;
+	char tmp[MAX_FILENAME_LENGTH];  // dirname can change its argument
+	safe_strncpy(tmp, cuefile, MAX_FILENAME_LENGTH);
+	string pathname(dirname(tmp));
+#ifdef __LIBRETRO__
+	std::unique_ptr<istream> in_stream(lrvfs_istream(cuefile, false));
+	if (!in_stream) return false;
+	istream &in = *in_stream;
+#else
+	ifstream in;
+	in.open(cuefile, ios::in);
+	if (in.fail()) return false;
+#endif
+
+	bool error = true;
+	track.file = new BinaryFile(imgfile.c_str(), error);
+	if (!track.file) {
+		LOG_MSG("Unable to load image file %s\n",imgfile.c_str());
+		return false;
+	}
+
+	while(!in.eof()) {
+		// get next line
+		char buf[MAX_LINE_LENGTH],*s;
+		in.getline(buf, MAX_LINE_LENGTH);
+		if (in.fail() && !in.eof()) return false;  // probably a binary file
+		s = buf;
+
+		while (*s == ' ') s++;
+		if (*s == 0) continue;
+
+		if (*s == '[') {
+			s++;
+			char *base = s;
+			while (*s != 0 && *s != ']') s++;
+			currentSection = std::string(base,(size_t)(s-base));
+
+			if (mode == ENTRY) {
+//				LOG_MSG("Entry point %02x\n",entry.Point);
+				if (entry.Point == 0xA2) leadOutLBA = entry.PLBA;
+				else if (entry.Point > 0 && entry.Point <= TocEntries) {
+					CloneCDEntryToTrack(track,entry);
+					AddTrack(track, shift, prestart, totalPregap, currPregap);
+				}
+				entry = ImageCCDEntry();
+			}
+
+			mode = NONE;
+			if (currentSection == "CloneCD") {
+				mode = CLONECD;
+			}
+			else if (currentSection == "Disc") {
+				mode = DISC;
+			}
+			else if (strncmp(currentSection.c_str(),"Entry ",6) == 0) {
+				const char *s = currentSection.c_str()+5;
+				while (*s == ' ') s++;
+
+				if (isdigit(*s)) {
+					currentEntry = atoi(s);
+					if (currentEntry >= 0 && currentEntry < TocEntries) {
+						mode = ENTRY;
+					}
+				}
+			}
+
+//			LOG_MSG("[%s]",currentSection.c_str());
+
+			continue;
+		}
+		else {
+			std::string name,value;
+			char *base_name = s;
+			while (*s != 0 && *s != '=' && *s != '\r' && *s != '\n') s++;
+			name = std::string(base_name,(size_t)(s-base_name));
+			if (*s == '=') {
+				s++;
+				char *base_value = s;
+				while (*s != 0 && *s != '\r' && *s != '\n') s++;
+				value = std::string(base_value,(size_t)(s-base_value));
+			}
+
+			switch (mode) {
+				case CLONECD:
+					if (name == "Version") {
+						Version = atoi(value.c_str());
+						if (Version >= 3) {
+							isCloneCD = true;
+						}
+					}
+					break;
+				case DISC:
+					if (name == "TocEntries")
+						TocEntries = strtol(value.c_str(),NULL,0);
+					#if 0
+					else if (name == "Sessions")
+						Sessions = strtol(value.c_str(),NULL,0);
+					#endif
+					break;
+				case ENTRY:
+					if (name == "Session")
+						entry.Session = strtol(value.c_str(),NULL,0);
+					else if (name == "Point")
+						entry.Point = strtol(value.c_str(),NULL,0);
+					else if (name == "ADR")
+						entry.ADR = strtol(value.c_str(),NULL,0);
+					else if (name == "Control")
+						entry.Control = strtol(value.c_str(),NULL,0);
+					else if (name == "TrackNo")
+						entry.TrackNo = strtol(value.c_str(),NULL,0);
+					else if (name == "AMin")
+						entry.AMin = strtol(value.c_str(),NULL,0);
+					else if (name == "ASec")
+						entry.ASec = strtol(value.c_str(),NULL,0);
+					else if (name == "AFrame")
+						entry.AFrame = strtol(value.c_str(),NULL,0);
+					else if (name == "ALBA")
+						entry.ALBA = strtol(value.c_str(),NULL,0);
+					else if (name == "Zero")
+						entry.Zero = strtol(value.c_str(),NULL,0);
+					else if (name == "PMin")
+						entry.PMin = strtol(value.c_str(),NULL,0);
+					else if (name == "PSec")
+						entry.PSec = strtol(value.c_str(),NULL,0);
+					else if (name == "PFrame")
+						entry.PFrame = strtol(value.c_str(),NULL,0);
+					else if (name == "PLBA")
+						entry.PLBA = strtol(value.c_str(),NULL,0);
+					break;
+			};
+
+//			LOG_MSG("[%s] '%s'='%s' mode=%u curEnt=%d",currentSection.c_str(),name.c_str(),value.c_str(),(unsigned int)mode,currentEntry);
+		}
+	}
+
+	if (mode == ENTRY) {
+		if (entry.Point == 0xA2) leadOutLBA = entry.PLBA;
+		else if (entry.Point > 0 && entry.Point <= TocEntries) {
+			CloneCDEntryToTrack(track,entry);
+			AddTrack(track, shift, prestart, totalPregap, currPregap);
+			entry = ImageCCDEntry();
+		}
+	}
+
+	// lead out
+	if (leadOutLBA >= 0) {
+		track.number = 1+tracks.size();
+		track.attr = 0;//sync with load iso
+		track.start = leadOutLBA;
+		track.length = 0;
+		track.file = NULL;
+		AddTrack(track, shift, -1, totalPregap, 0);
+	}
+
+//	LOG_MSG("Version=%d TocEntries=%d Sessions=%d\n",Version,TocEntries,Sessions);
+
+#if 0//DEBUG
+	LOG_MSG("Tracks:");
+	for (size_t si=0;si < tracks.size();si++) {
+		LOG_MSG("  Number:     %u",tracks[si].number);
+		LOG_MSG("  Attr:       0x%02x",tracks[si].attr);
+		LOG_MSG("  Start:      %lu",(unsigned long)tracks[si].start);
+		LOG_MSG("  Length:     %lu\n",(unsigned long)tracks[si].length);
+	}
+#endif
+
+	return (leadOutLBA >= 0 && isCloneCD);
+}
+
+bool CDROM_Interface_Image::LoadCueSheet(const char *cuefile)
+{
+	// reject any file which are not a CUE sheet, GOG is so smart that they set several different extensions so that we can't assume .cue only.
+    // Known extensions at the moment are: .cue, .ins, .dat, .inst (not sure it is an exhaustive list)
+	{
+		const char *s = strrchr(cuefile,'.');
+		if (!s) return false;
+		if (!strcasecmp(s,".ccd") || !strcasecmp(s, ".chd") || !strcasecmp(s, ".iso") || !strcasecmp(s, ".img") || !strcasecmp(s, ".gog")
+            || !strcasecmp(s, ".mds") || !strcasecmp(s, ".mdf") || !strcasecmp(s, ".bin")) return false;
+	}
+
+	Track track = {0, 0, 0, 0, 0, 0, 0, false, NULL};
+	tracks.clear();
+//	int curr_track = 0; // unused
+	int shift = 0;
+	int currPregap = 0;
+	int totalPregap = 0;
+	int prestart = -1;
 	bool success;
 	bool canAddTrack = false;
-	char tmp[MAX_FILENAME_LENGTH];	// dirname can change its argument
+	char tmp[MAX_FILENAME_LENGTH];  // dirname can change its argument
 	safe_strncpy(tmp, cuefile, MAX_FILENAME_LENGTH);
-	string pathname;
-	ifstream in_file;
-	istringstream in_dos;
-	if (DBP_IsDosPath(cuefile)) {
-		// A cue sheet on an emulated drive (inside a ZIP): its directory is
-		// what comes before the last separator, and its text is read whole.
-		const char *sep = strrchr(cuefile, '\\'), *sep2 = strrchr(cuefile, '/');
-		if (sep2 > sep) sep = sep2;
-		pathname.assign(cuefile, (sep ? sep : cuefile + 2) - cuefile);
-		DOS_File *df = DBP_OpenDosPath(cuefile, false);
-		if (!df) return false;
-		string text;
-		char chunk[4096];
-		for (Bit64u got; (got = DBP_DosFileRead(df, chunk, sizeof(chunk))) != 0;) text.append(chunk, (size_t)got);
-		DBP_DosFileClose(df);
-		in_dos.str(text);
-	} else {
-		pathname = dirname(tmp);
-		in_file.open(cuefile, ios::in);
-		if (in_file.fail()) return false;
-	}
-	istream &in = DBP_IsDosPath(cuefile) ? static_cast<istream&>(in_dos) : static_cast<istream&>(in_file);
-	
+	string pathname(dirname(tmp));
+#ifdef __LIBRETRO__
+	std::unique_ptr<istream> in_stream(lrvfs_istream(cuefile, false));
+	if (!in_stream) return false;
+	istream &in = *in_stream;
+#else
+	ifstream in;
+	in.open(cuefile, ios::in);
+	if (in.fail()) return false;
+#endif
+
 	while(!in.eof()) {
 		// get next line
 		char buf[MAX_LINE_LENGTH];
 		in.getline(buf, MAX_LINE_LENGTH);
 		if (in.fail() && !in.eof()) return false;  // probably a binary file
 		istringstream line(buf);
-		
+
 		string command;
 		GetCueKeyword(command, line);
-		
+
 		if (command == "TRACK") {
 			if (canAddTrack) success = AddTrack(track, shift, prestart, totalPregap, currPregap);
 			else success = true;
-			
-			track.start = 0;
+
+            track.start = 0;
 			track.skip = 0;
+            track.pregap = 0;
 			currPregap = 0;
-			prestart = 0;
-	
+			prestart = -1;
+
 			line >> track.number;
 			string type;
 			GetCueKeyword(type, line);
-			
+
 			if (type == "AUDIO") {
 				track.sectorSize = RAW_SECTOR_SIZE;
 				track.attr = 0;
@@ -554,8 +1427,12 @@ bool CDROM_Interface_Image::LoadCueSheet(char *cuefile)
 				track.sectorSize = RAW_SECTOR_SIZE;
 				track.attr = 0x40;
 				track.mode2 = true;
+			} else if (type == "MODE1/2448") {
+				track.sectorSize = 2448;
+				track.attr = 0x40;
+				track.mode2 = false;
 			} else success = false;
-			
+
 			canAddTrack = true;
 		}
 		else if (command == "INDEX") {
@@ -563,16 +1440,20 @@ bool CDROM_Interface_Image::LoadCueSheet(char *cuefile)
 			line >> index;
 			int frame;
 			success = GetCueFrame(frame, line);
-			
-			if (index == 1) track.start = frame;
-			else if (index == 0) prestart = frame;
+
+            if(index == 1) {
+                track.start = frame;
+            }
+            else if(index == 0) {
+                prestart = frame;
+            }
 			// ignore other indices
 		}
 		else if (command == "FILE") {
 			if (canAddTrack) success = AddTrack(track, shift, prestart, totalPregap, currPregap);
 			else success = true;
 			canAddTrack = false;
-			
+
 			string filename;
 			GetCueString(filename, line);
 			GetRealFileName(filename, pathname);
@@ -584,32 +1465,16 @@ bool CDROM_Interface_Image::LoadCueSheet(char *cuefile)
 			if (type == "BINARY") {
 				track.file = new BinaryFile(filename.c_str(), error);
 			}
-#if defined(C_SDL_SOUND)
-	#ifdef __LIBRETRO__
-			else {
-				track.file = new AudioFile(filename.c_str(), error);
-			}
-	#else
-			//The next if has been surpassed by the else, but leaving it in as not 
-			//to break existing cue sheets that depend on this.(mine with OGG tracks specifying MP3 as type)
-			else if (type == "WAVE" || type == "AIFF" || type == "MP3") {
-				track.file = new AudioFile(filename.c_str(), error);
-			} else { 
-				const Sound_DecoderInfo **i;
-				for (i = Sound_AvailableDecoders(); *i != NULL; i++) {
-					if (*(*i)->extensions == type) {
-						track.file = new AudioFile(filename.c_str(), error);
-						break;
-					}
-				}
-			}
-	#endif
-#endif
-			if (error) {
-				delete track.file;
-				track.file = NULL;
-				success = false;
-			}
+            else
+                track.file = new AudioFile(filename.c_str(), error);
+                // SDL_Sound first tries using a decoder having a matching registered extension
+                // as the filename, and then falls back to trying each decoder before finally
+                // giving up.
+            if (error) {
+                delete track.file;
+                track.file = NULL;
+                success = false;
+            }
 		}
 		else if (command == "PREGAP") success = GetCueFrame(currPregap, line);
 		else if (command == "CATALOG") success = GetCueString(mcn, line);
@@ -618,93 +1483,280 @@ bool CDROM_Interface_Image::LoadCueSheet(char *cuefile)
 			|| command == "PERFORMER" || command == "POSTGAP" || command == "REM"
 			|| command == "SONGWRITER" || command == "TITLE" || command == "") success = true;
 		// failure
-		else success = false;
-
+		else {
+			delete track.file;
+			track.file = NULL;
+			success = false;
+		}
 		if (!success) return false;
 	}
 	// add last track
 	if (!AddTrack(track, shift, prestart, totalPregap, currPregap)) return false;
-	
+
 	// add leadout track
 	track.number++;
 	track.attr = 0;//sync with load iso
 	track.start = 0;
 	track.length = 0;
 	track.file = NULL;
-	if(!AddTrack(track, shift, 0, totalPregap, 0)) return false;
+	if(!AddTrack(track, shift, -1, totalPregap, 0)) return false;
+
+#ifdef DEBUG
+    int end = tracks.size() - 1;
+    int i = 0;
+    while(i <= end) {
+        LOG_MSG("CDROM: track %d start %d pregap %d length %d", i, tracks[i].start, tracks[i].pregap, tracks[i].length);
+        i++;
+    }
+#endif
 
 	return true;
+}
+
+std::vector<string> split_string_to_list(const std::string& str, const std::string& delim)
+{
+    std::vector<string> tokens;
+    size_t prev = 0, pos = 0;
+    do
+    {
+        pos = str.find(delim, prev);
+        if (pos == string::npos) pos = str.length();
+        string token = str.substr(prev, pos - prev);
+        if (!token.empty()) tokens.push_back(token);
+        prev = pos + delim.length();
+    } while (pos < str.length() && prev < str.length());
+    return tokens;
+}
+
+bool CDROM_Interface_Image::LoadChdFile(const char* chdfile)
+{
+    /*
+        ToDo:
+            - check if this is a CD and not an HDD CHD
+            - check for CDROM_TRACK_METADATA_TAG or CDROM_OLD_METADATA_TAG (?)
+    */
+    tracks.clear();
+    bool     error       = true;
+    CHDFile* file        = new CHDFile(chdfile, error);
+    Track    track       = { 0, 0, 0, 0, 0, 0, 0, false, file };
+    int      shift       = 0;
+    int      currPregap  = 0;
+    int      totalPregap = 0;
+    int      prestart    = -1;
+    if (!error) {
+        // iterate over all track entries
+        char   metadata[256];
+        int    index        = 0;
+        UINT32 count        = 0;
+        UINT32 tag          = 0;
+        UINT8  flags        = 0;
+        int    total_frames = 0;
+        while (chd_get_metadata(file->getChd(), CDROM_TRACK_METADATA2_TAG, index, &metadata, 256, &count, &tag, &flags) == CHDERR_NONE) {
+            // parse track
+            // TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:206931 PREGAP:0 P
+            std::vector<string> tokens = split_string_to_list(metadata, " ");
+            track.start                = 0;
+            track.skip                 = 0;
+            currPregap                 = 0;
+            prestart                   = -1;
+            for (unsigned int i = 0; i < tokens.size(); i++) {
+                // "TRACK:1" > "TRACK" "1"
+                std::vector<string> track_meta = split_string_to_list(tokens[i], ":");
+                std::string         key        = track_meta[0];
+                std::string         value      = track_meta[1];
+
+                if (key == "TRACK") {
+                    // track index
+                    track.number = std::stoi(value);
+                } else if (key == "TYPE") {
+                    // track type
+                    if (value == "AUDIO") {
+                        track.sectorSize = RAW_SECTOR_SIZE;
+                        track.attr       = 0;
+                        track.mode2      = false;
+                    } else if (value == "MODE1") {
+                        track.sectorSize = COOKED_SECTOR_SIZE;
+                        track.attr       = 0x40;
+                        track.mode2      = false;
+                        file->skip_sync  = true;
+                    } else if (value == "MODE1_RAW") {
+                        track.sectorSize = RAW_SECTOR_SIZE;
+                        track.attr       = 0x40;
+                        track.mode2      = false;
+                    } else if (value == "MODE2") {
+                        track.sectorSize = 2336;
+                        track.attr       = 0x40;
+                        track.mode2      = true;
+                    } else if (value == "MODE2_FORM1") {
+                        track.sectorSize = COOKED_SECTOR_SIZE;
+                        track.attr       = 0x40;
+                        track.mode2      = true;
+                        file->skip_sync  = true;
+                    } else if (value == "MODE2_FORM2") {
+                        track.sectorSize = 2336;
+                        track.attr       = 0x40;
+                        track.mode2      = true;
+                    } else if (value == "MODE2_RAW") {
+                        track.sectorSize = RAW_SECTOR_SIZE;
+                        track.attr       = 0x40;
+                        track.mode2      = true;
+                    } else {
+                        // unknown track mode
+                        return false;
+                    };
+                } else if (key == "SUBTYPE") {
+                    if (value == "RAW") {
+                        //track.sectorSize += 96;
+                        // is subchannel data even supported?
+                    }
+                } else if (key == "FRAMES") {
+                    int frames    = std::stoi(value);
+                    track.start   = total_frames;
+                    total_frames += frames;
+                    track.length  = frames;
+
+                } else if (key == "PREGAP") {
+                    currPregap = std::stoi(value);
+                }
+
+            }
+
+            // chd has the pregap added to FRAMES
+            // this is needed or track.start and track.length do not match with LoadCueSheet for the same image
+            // creates the same track list as LoadCueSheet
+            if (currPregap) {
+                prestart      = track.start;
+                track.start  += currPregap;
+                track.length -= currPregap;
+            }
+
+            track.sectorSize = 2448; // chd always uses 2448
+            if (!AddTrack(track, shift, prestart, totalPregap, 0)) {
+                return false;
+            }
+
+            index += 1;
+        }
+
+        // no tracks found
+        if (tracks.empty()) return false;
+
+        // add leadout track
+        track.number++;
+        track.attr   = 0; // sync with load iso
+        track.start  = 0;
+        track.length = 0;
+        track.file   = NULL;
+        if (!AddTrack(track, shift, -1, totalPregap, 0)) return false;
+
+        return true;
+
+    } else {
+        return false;
+    }
 }
 
 bool CDROM_Interface_Image::AddTrack(Track &curr, int &shift, int prestart, int &totalPregap, int currPregap)
 {
 	// frames between index 0(prestart) and 1(curr.start) must be skipped
 	int skip;
-	if (prestart > 0) {
-		if (prestart > curr.start) return false;
+	if (prestart >= 0) {
+		if ((unsigned int)prestart > curr.start) return false;
 		skip = curr.start - prestart;
+        //LOG_MSG("CDROM Addtrack skip=%d prestart=%d curr.start=%d", skip, prestart, curr.start);
 	} else skip = 0;
-	
+
 	// first track (track number must be 1)
 	if (tracks.empty()) {
-		if (curr.number != 1) return false;
-		curr.skip = skip * curr.sectorSize;
+        if(curr.number != 1) return false;
+        curr.pregap = 0; // first track starts from sector zero, right?
+        curr.skip = skip * curr.sectorSize; //
 		curr.start += currPregap;
 		totalPregap = currPregap;
 		tracks.push_back(curr);
 		return true;
 	}
-	
+
 	Track &prev = *(tracks.end() - 1);
-	
+
 	// current track consumes data from the same file as the previous
 	if (prev.file == curr.file) {
-		curr.start += shift;
-		prev.length = curr.start + totalPregap - prev.start - skip;
-		curr.skip += prev.skip + prev.length * prev.sectorSize + skip * curr.sectorSize;		
+        //LOG_MSG("CDROM: curr.number, curr.start, shift %d", curr.number, curr.start, shift);
+        curr.start += shift;
+		if (!prev.length) {
+			prev.length = curr.start + totalPregap - prev.start - skip;
+		}
+        curr.pregap = curr.start - skip;
+        curr.skip += prev.skip + prev.length * prev.sectorSize + skip * curr.sectorSize;
 		totalPregap += currPregap;
 		curr.start += totalPregap;
-	// current track uses a different file as the previous track
+        // current track uses a different file as the previous track
 	} else {
-		int tmp = prev.file->getLength() - prev.skip;
-		prev.length = tmp / prev.sectorSize;
-		if (tmp % prev.sectorSize != 0) prev.length++; // padding
-		
+		if (!prev.length) {
+			int64_t tmp = prev.file->getLength() - prev.skip;
+			prev.length = (int)(tmp / prev.sectorSize);
+			if (tmp % prev.sectorSize != 0) prev.length++; // padding
+		}
 		curr.start += prev.start + prev.length + currPregap;
-		curr.skip = skip * curr.sectorSize;
+        curr.pregap = curr.start - skip;
+        curr.skip = skip * curr.sectorSize;
 		shift += prev.start + prev.length;
 		totalPregap = currPregap;
 	}
-	
+
+	#ifdef DEBUG
+    LOG_MSG("CDROM: AddTrack number=%d, attr=%d, start=%d, length=%.1fmin.",
+        curr.number, curr.attr, curr.start, curr.file ? curr.file->getLength() * (1 / 10584000.0) : -1);
+    //LOG_MSG("CDROM: AddTrack cur.start=%d cur.len=%d cur.start+len=%d | prev.start=%d prev.len=%d prev.start+len=%d",
+	//        curr.start, curr.length, curr.start + curr.length,
+	//        prev.start, prev.length, prev.start + prev.length);
+	#endif
+
 	// error checks
 	if (curr.number <= 1) return false;
 	if (prev.number + 1 != curr.number) return false;
 	if (curr.start < prev.start + prev.length) return false;
-	if (curr.length < 0) return false;
-	
+
 	tracks.push_back(curr);
 	return true;
 }
 
-bool CDROM_Interface_Image::HasDataTrack(void)
+bool CDROM_Interface_Image::HasDataTrack(void) const
 {
 	//Data track has attribute 0x40
-	for(track_it it = tracks.begin(); it != tracks.end(); it++) {
-		if ((*it).attr == 0x40) return true;
+	for (const auto &track : tracks) {
+		if (track.attr == 0x40) {
+			return true;
+		}
 	}
 	return false;
 }
 
+bool CDROM_Interface_Image::HasAudioTrack(void) const
+{
+	//Audio track has attribute 0x00
+	for (const auto &track : tracks) {
+		if (track.attr == 0x00) {
+			return true;
+		}
+	}
+	return false;
+}
 
-bool CDROM_Interface_Image::GetRealFileName(string &filename, string &pathname)
+bool CDROM_Interface_Image::GetRealFileName(string &filename, string &pathname) const
 {
 	// check if file exists
+#ifdef __LIBRETRO__
+#define stat(p, b) lrvfs_stat_any(p, b)
+#endif
 	struct stat test;
-	if (host_stat(filename.c_str(), &test) == 0) return true;
-	
+	if (stat(filename.c_str(), &test) == 0) {
+		return true;
+	}
+
 	// check if file with path relative to cue file exists
-	string tmpstr(pathname + (DBP_IsDosPath(pathname.c_str()) ? "\\" : "/") + filename);
-	if (host_stat(tmpstr.c_str(), &test) == 0) {
+	string tmpstr(pathname + "/" + filename);
+	if (stat(tmpstr.c_str(), &test) == 0) {
 		filename = tmpstr;
 		return true;
 	}
@@ -712,64 +1764,69 @@ bool CDROM_Interface_Image::GetRealFileName(string &filename, string &pathname)
 	char fullname[CROSS_LEN];
 	char tmp[CROSS_LEN];
 	safe_strncpy(tmp, filename.c_str(), CROSS_LEN);
-	Bit8u drive;
-	if (!DOS_MakeName(tmp, fullname, &drive)) return false;
-	
+	uint8_t drive;
+	if (!DOS_MakeName(tmp, fullname, &drive)) {
+		return false;
+	}
+
 	localDrive *ldp = dynamic_cast<localDrive*>(Drives[drive]);
 	if (ldp) {
 		ldp->GetSystemFilename(tmp, fullname);
-		if (host_stat(tmp, &test) == 0) {
+		if (stat(tmp, &test) == 0) {
 			filename = tmp;
 			return true;
 		}
 	}
-#if defined (WIN32) || defined(OS2)
-	//Nothing
-#else
-	//Consider the possibility that the filename has a windows directory seperator (inside the CUE file) 
-	//which is common for some commercial rereleases of DOS games using DOSBox
 
+#if !defined (WIN32)
+	/**
+	 *  Consider the possibility that the filename has a windows directory
+	 *  separator (inside the CUE file) which is common for some commercial
+	 *  re-releases of DOS games using DOSBox
+	 */
 	string copy = filename;
 	size_t l = copy.size();
 	for (size_t i = 0; i < l;i++) {
-		if(copy[i] == '\\') copy[i] = '/';
+		if (copy[i] == '\\') copy[i] = '/';
 	}
 
-	if (host_stat(copy.c_str(), &test) == 0) {
+	if (stat(copy.c_str(), &test) == 0) {
 		filename = copy;
 		return true;
 	}
 
 	tmpstr = pathname + "/" + copy;
-	if (host_stat(tmpstr.c_str(), &test) == 0) {
+	if (stat(tmpstr.c_str(), &test) == 0) {
 		filename = tmpstr;
 		return true;
 	}
-
 #endif
 	return false;
 }
+#ifdef __LIBRETRO__
+#undef stat
+#endif
 
-bool CDROM_Interface_Image::GetCueKeyword(string &keyword, istream &in)
+bool CDROM_Interface_Image::GetCueKeyword(string &keyword, istream &in) const
 {
 	in >> keyword;
-	for(Bitu i = 0; i < keyword.size(); i++) keyword[i] = toupper(keyword[i]);
-	
+	for (Bitu i = 0; i < keyword.size(); i++) {
+		keyword[i] = static_cast<char>(toupper(keyword[i]));
+	}
 	return true;
 }
 
-bool CDROM_Interface_Image::GetCueFrame(int &frames, istream &in)
+bool CDROM_Interface_Image::GetCueFrame(int &frames, istream &in) const
 {
 	string msf;
 	in >> msf;
 	int min, sec, fr;
 	bool success = sscanf(msf.c_str(), "%d:%d:%d", &min, &sec, &fr) == 3;
 	frames = MSF_TO_FRAMES(min, sec, fr);
-	
 	return success;
 }
 
-bool CDROM_Interface_Image::GetCueString(string &str, istream &in)
+bool CDROM_Interface_Image::GetCueString(string &str, istream &in) const
 {
 	int pos = (int)in.tellg();
 	in >> str;
@@ -792,7 +1849,7 @@ void CDROM_Interface_Image::ClearTracks()
 	vector<Track>::iterator i = tracks.begin();
 	vector<Track>::iterator end = tracks.end();
 
-	TrackFile* last = NULL;	
+	TrackFile* last = NULL;
 	while(i != end) {
 		Track &curr = *i;
 		if (curr.file != last) {
@@ -804,15 +1861,11 @@ void CDROM_Interface_Image::ClearTracks()
 	tracks.clear();
 }
 
-void CDROM_Image_Destroy(Section*) {
-#if defined(C_SDL_SOUND)
+void CDROM_Image_ShutDown(Section* /*sec*/) {
 	Sound_Quit();
-#endif
 }
 
-void CDROM_Image_Init(Section* section) {
-#if defined(C_SDL_SOUND)
+void CDROM_Image_Init() {
 	Sound_Init();
-	section->AddDestroyFunction(CDROM_Image_Destroy, false);
-#endif
+	AddExitFunction(AddExitFunctionFuncPair(CDROM_Image_ShutDown));
 }

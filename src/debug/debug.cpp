@@ -1,5 +1,5 @@
 /*
- *  Copyright (C) 2002-2021  The DOSBox Team
+ *  Copyright (C) 2002-2020  The DOSBox Team
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -19,36 +19,67 @@
 
 #include "dosbox.h"
 #if C_DEBUG
-
-#include <string.h>
+#include <cctype>
+#include <cstdint>
+#include <cstring>
+#include <ios>
 #include <list>
 #include <vector>
-#include <ctype.h>
 #include <fstream>
 #include <iomanip>
 #include <string>
 #include <sstream>
 using namespace std;
 
+#if defined(__GNUC__) && !defined(__clang__)
+// GCC incorrectly reports an uninitialized matcher in the bundled GoogleMock
+// test sources when they are compiled into this translation unit.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
+#include "../../tests/tests.h"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
 #include "debug.h"
+#if defined(C_DOSBOX_AGENT)
+#include "agent/agent_bridge.h"
+#endif
 #include "cross.h" //snprintf
-#include "cpu.h"
+#include "fpu_state.h"
+#include "logging.h"
+#include "bios.h"
+#include "timer.h"
 #include "video.h"
-#include "pic.h"
+#include "vga.h"
 #include "mapper.h"
-#include "cpu.h"
+#include "pc98_gdc.h"
 #include "callback.h"
 #include "inout.h"
-#include "mixer.h"
-#include "timer.h"
 #include "paging.h"
-#include "support.h"
-#include "shell.h"
-#include "programs.h"
 #include "debug_inc.h"
 #include "../cpu/lazyflags.h"
-#include "keyboard.h"
-#include "setup.h"
+#include "control.h"
+
+#include "debug_mcp.h"
+
+bool Clear_SYSENTER_Debug();
+bool Toggle_BreakSYSEnter();
+bool Toggle_BreakSYSExit();
+
+#if !defined(OSFREE)
+extern bool debugger_break_on_exec;
+# if defined(C_DOSBOX_AGENT)
+extern unsigned int debugger_box_depth;
+# endif
+#endif
+
+/* [https://github.com/joncampbell123/dosbox-x/issues/1264] ncurses non-ASCII keys are outside ASCII range (start at octal 0400 == hex 0x100) */
+static inline int ncurses_aware_toupper(int x) {
+	if (x >= 0x00 && x <= 0xFF) return toupper(x);
+	return x;
+}
 
 #ifdef WIN32
 void WIN32_Console();
@@ -59,45 +90,244 @@ static struct termios consolesettings;
 #endif
 int old_cursor_state;
 
+const char *egc_fgc_modes[4] = {
+    "pattern",
+    "background",
+    "foreground",
+    "(invalid)",
+};
+char *FormatDate(uint16_t year, uint8_t month, uint8_t day);
+void GFX_SetTitle(int32_t cycles, int frameskip, Bits timing, bool paused);
+bool pc98_pegc_linear_framebuffer_enabled(void);
+
+bool DEBUG_HaltOnRetrace = false;
+
+extern bool                 dos_kernel_disabled;
+extern bool                 is_paused;
+extern bool                 pc98_crt_mode;
+extern uint8_t              GDC_display_plane;
+extern uint8_t              GDC_display_plane_pending;
+extern bool                 pc98_256kb_boundary;
+extern bool                         gdc_5mhz_mode;
+extern bool                         enable_pc98_egc;
+extern bool                         enable_pc98_grcg;
+extern bool                         enable_pc98_16color;
+extern bool                         enable_pc98_256color;
+extern bool                         enable_pc98_256color_planar;
+extern bool                         enable_pc98_188usermod;
+extern bool                         GDC_vsync_interrupt;
+extern bool                         pc98_graphics_hide_odd_raster_200line;
+extern bool                         pc98_attr4_graphic;
+extern bool                         egc_enable_enable;
+extern uint8_t                      pc98_gdc_tile_counter;
+extern uint8_t                      pc98_gdc_modereg;
+extern egc_quad                     pc98_gdc_tiles;
+extern bool                         pc98_monochrome_mode;
+
+extern uint16_t                     pc98_egc_raw_values[8];
+
+extern uint16_t                     a1_font_load_addr;
+extern uint8_t                      a1_font_char_offset;
+
+extern egc_quad             pc98_egc_bgcm;
+extern egc_quad             pc98_egc_fgcm;
+
+extern uint8_t                     pc98_egc_access;
+extern uint8_t                     pc98_egc_srcmask[2]; /* host given (Neko: egc.srcmask) */
+extern uint8_t                     pc98_egc_maskef[2]; /* effective (Neko: egc.mask2) */
+extern uint8_t                     pc98_egc_mask[2]; /* host given (Neko: egc.mask) */
+
+extern uint8_t                     pc98_egc_fgc;
+extern uint8_t                     pc98_egc_lead_plane;
+extern uint8_t                     pc98_egc_compare_lead;
+extern uint8_t                     pc98_egc_lightsource;
+extern uint8_t                     pc98_egc_shiftinput;
+extern uint8_t                     pc98_egc_regload;
+extern uint8_t                     pc98_egc_rop;
+extern uint8_t                     pc98_egc_foreground_color;
+extern uint8_t                     pc98_egc_background_color;
+
+extern bool                        pc98_egc_shift_descend;
+extern uint8_t                     pc98_egc_shift_destbit;
+extern uint8_t                     pc98_egc_shift_srcbit;
+extern uint16_t                    pc98_egc_shift_length;
+
+extern unsigned char        pc98_text_first_row_scanline_start;  /* port 70h */
+extern unsigned char        pc98_text_first_row_scanline_end;    /* port 72h */
+extern unsigned char        pc98_text_row_scanline_blank_at;     /* port 74h */
+extern unsigned char        pc98_text_row_scroll_lines;          /* port 76h */
+extern unsigned char        pc98_text_row_scroll_count_start;    /* port 78h */
+extern unsigned char        pc98_text_row_scroll_num_lines;      /* port 7Ah */
+
+extern uint8_t                     pc98_16col_analog_rgb_palette_index;
+
+extern uint8_t                     pc98_pal_vga[256*3];    /* G R B    0x0..0xFF */
+extern uint8_t                     pc98_pal_analog[256*3]; /* G R B    0x0..0xF */
+extern uint8_t                     pc98_pal_digital[8];    /* G R B    0x0..0x7 */
+
+extern bool logBuffSuppressConsole;
+extern bool logBuffSuppressConsoleNeedUpdate;
+
+void DEBUG_PrintGUS();
+void DEBUG_PrintRTC();
+
 // Forwards
 static void DrawCode(void);
+static void DrawInput(void);
 static void DEBUG_RaiseTimerIrq(void);
-static void SaveMemory(Bit16u seg, Bit32u ofs1, Bit32u num);
-static void SaveMemoryBin(Bit16u seg, Bit32u ofs1, Bit32u num);
+static void SaveMemory(const char *filename, uint16_t seg, uint32_t ofs1, uint32_t num);
+static void SaveMemoryBin(const char *filename, uint16_t seg, uint32_t ofs1, uint32_t num);
+static void LogDEVS(void);
 static void LogMCBS(void);
 static void LogGDT(void);
 static void LogLDT(void);
 static void LogIDT(void);
+static void LogXMS(void);
+#if !defined(OSFREE)
+static void LogEMS(void);
+#endif
+static void LogFNKEY(void);
 static void LogPages(char* selname);
 static void LogCPUInfo(void);
 static void OutputVecTable(char* filename);
 static void DrawVariables(void);
+static void LogDOSKernMem(void);
+static void LogBIOSMem(void);
+
+extern int debuggerrun;
+int debugrunmode=0;
+bool runnormal=false;
+bool inhibit_int_breakpoint=false;
+
+void DEBUG_DrawInput(void) {
+    DrawInput();
+}
+
+uint8_t GetMonthDays(uint8_t month);
+void DOS_AddDays(uint8_t days);
+void DEBUG_BeginPagedContent(void);
+void DEBUG_EndPagedContent(void);
+Bitu MEM_PageMaskActive(void);
+Bitu MEM_TotalPages(void);
+Bitu MEM_PageMask(void);
+void DEBUG_WarnDynamic(void);
+int CPU_IsDynamicCore(void); // cpu.cpp 0=normal, 1=dynamic, 2=dynamic core with assembler
+
+static void LogEMUMachine(void) {
+    DEBUG_BeginPagedContent();
+
+    DEBUG_ShowMsg("Emulator machine:");
+
+    {
+        const char *m = "?";
+        const char *cardName = "";
+
+        switch (machine) {
+            case MCH_HERC:      m="Hercules";   break;
+            case MCH_CGA:       m="CGA";        break;
+            case MCH_OLIVETTI:  m="Olivetti M24"; break;
+            case MCH_3270PC:    m="IBM 3270 PC"; break;
+            case MCH_TANDY:     m="Tandy";      break;
+            case MCH_PCJR:      m="PCjr";       break;
+            case MCH_EGA:       m="EGA";        break;
+            case MCH_VGA:       m="VGA";        break;
+            case MCH_AMSTRAD:   m="Amstrad";    break;
+            case MCH_PC98:      m="PC-98";      break;
+            case MCH_FM_TOWNS:  m="FM Towns";   break;
+            case MCH_MCGA:      m="MCGA";       break;
+            case MCH_MDA:       m="MDA";        break;
+            default:            break;
+        }
+
+        switch (svgaCard) {
+            case SVGA_None:             cardName ="";                break;
+            case SVGA_S3Trio:           cardName ="S3 Trio";         break;
+            case SVGA_TsengET4K:        cardName ="Tseng ET4000";    break;
+            case SVGA_TsengET3K:        cardName ="Tseng ET3000";    break;
+            case SVGA_ParadisePVGA1A:   cardName ="Paradise PVGA1A"; break;
+            case SVGA_ATI:              cardName ="ATI";             break;
+            case SVGA_DOSBoxIG:         cardName ="DOSBox Integrated Graphics"; break;
+        }
+
+        DEBUG_ShowMsg("Machine: %s %s",m, cardName);
+    }
+
+    DEBUG_EndPagedContent();
+}
+
+static void LogEMUMem(void) {
+    DEBUG_BeginPagedContent();
+
+    DEBUG_ShowMsg("Emulator memory:");
+    DEBUG_ShowMsg("A20 gate:                    %s",MEM_A20_Enabled() ? "ON" : "OFF");
+    DEBUG_ShowMsg("CPU address bits:            %u",MEM_get_address_bits());
+    DEBUG_ShowMsg("CPU address mask:            0x%lx",((unsigned long)MEM_PageMask() << 12UL) | 0xFFFUL);
+    DEBUG_ShowMsg("CPU address mask current:    0x%lx",((unsigned long)MEM_PageMaskActive() << 12UL) | 0xFFFUL);
+    DEBUG_ShowMsg("Memory reported size:        %lu bytes",(unsigned long)MEM_TotalPages() << 12UL);
+
+    DEBUG_EndPagedContent();
+}
+
+bool XMS_Active(void);
+
+Bitu XMS_GetTotalHandles(void);
+bool XMS_GetHandleInfo(Bitu &phys_location,Bitu &size,Bitu &lockcount,bool &free,Bitu handle);
+
+LoopHandler *old_loop = NULL;
+
+/* see also "C operator precedence" */
+enum {
+	EXPR_BASE=0,
+	EXPR_OR,
+	EXPR_XOR,
+	EXPR_AND,
+	EXPR_BITSHIFT,
+	EXPR_ADDSUB,
+	EXPR_MULDIV
+};
 
 char* AnalyzeInstruction(char* inst, bool saveSelector);
-Bit32u GetHexValue(char* str, char*& hex);
+uint32_t GetHexValue(char* const str, char* &hex,bool *parsed=NULL,int exprge=EXPR_BASE);
+void SkipSpace(char*& hex);
 
 #if 0
 class DebugPageHandler : public PageHandler {
 public:
-	Bitu readb(PhysPt /*addr*/) {
+	uint8_t readb(PhysPt /*addr*/) {
 	}
-	Bitu readw(PhysPt /*addr*/) {
+	uint16_t readw(PhysPt /*addr*/) {
 	}
-	Bitu readd(PhysPt /*addr*/) {
+	uint32_t readd(PhysPt /*addr*/) {
 	}
-	void writeb(PhysPt /*addr*/,Bitu /*val*/) {
+	void writeb(PhysPt /*addr*/,uint8_t /*val*/) {
 	}
-	void writew(PhysPt /*addr*/,Bitu /*val*/) {
+	void writew(PhysPt /*addr*/,uint16_t /*val*/) {
 	}
-	void writed(PhysPt /*addr*/,Bitu /*val*/) {
+	void writed(PhysPt /*addr*/,uint32_t /*val*/) {
 	}
 };
 #endif
 
+typedef struct MEMFinder {
+	bool usePreviousValue = false;
+	uint8_t opType = 0;
+	uint8_t size = 1;
+	uint16_t iterations = 0;
+	uint16_t seg = 0;
+	uint32_t ofs = 0;
+	uint32_t baseLinear = 0;
+	uint32_t range = 0;
+	uint32_t value = 0;
+	uint32_t matches = 0;
+	vector<uint8_t> tableValue;
+	vector<bool> tableTruth;
+}MEMFinder;
+
+MEMFinder* MEMFINDInstance = NULL;
 
 class DEBUG;
 
-DEBUG*	pDebugcom	= 0;
+//DEBUG*	pDebugcom	= 0;
 bool	exitLoop	= false;
 
 
@@ -114,7 +344,7 @@ bool	logHeavy	= false;
 
 
 static struct  {
-	Bit32u eax,ebx,ecx,edx,esi,edi,ebp,esp,eip;
+	uint32_t eax,ebx,ecx,edx,esi,edi,ebp,esp,eip;
 } oldregs;
 
 static char curSelectorName[3] = { 0,0,0 };
@@ -122,9 +352,34 @@ static char curSelectorName[3] = { 0,0,0 };
 static Segment oldsegs[6];
 static Bitu oldflags,oldcpucpl;
 DBGBlock dbg;
-Bitu cycle_count;
-static bool debugging;
+extern Bitu cycle_count;
+static bool debugging = false;
+static bool debug_running = false;
+static bool check_rescroll = false;
+#if defined(C_DOSBOX_AGENT)
+static std::atomic<uint64_t> agent_entry_breakpoint_sequence(0);
+#endif
 
+static FPU oldfpu;
+static bool warn_dynamic = false;
+
+
+void VGA_DebugRedraw(void);
+
+void VGA_DebugOverrideStart(uint32_t ofs,bool sum);
+void VGA_ResetDebugOverrides(void);
+
+bool IsDebuggerActive(void) {
+    return debugging;
+}
+
+bool IsDebuggerRunwatch(void) {
+    return debug_running;
+}
+
+bool IsDebuggerRunNormal(void) {
+    return runnormal;
+}
 
 static void SetColor(Bitu test) {
 	if (test) {
@@ -137,20 +392,20 @@ static void SetColor(Bitu test) {
 #define MAXCMDLEN 254
 struct SCodeViewData {
 	int     cursorPos;
-	Bit16u  firstInstSize;
-	Bit16u  useCS;
-	Bit32u  useEIPlast, useEIPmid;
-	Bit32u  useEIP;
-	Bit16u  cursorSeg;
-	Bit32u  cursorOfs;
+	uint16_t  firstInstSize;
+	uint16_t  useCS;
+	uint32_t  useEIPlast, useEIPmid;
+	uint32_t  useEIP;
+	uint16_t  cursorSeg;
+	uint32_t  cursorOfs;
 	bool    ovrMode;
 	char    inputStr[MAXCMDLEN+1];
 	char    suspInputStr[MAXCMDLEN+1];
 	int     inputPos;
 } codeViewData;
 
-static Bit16u  dataSeg;
-static Bit32u  dataOfs;
+static uint16_t  dataSeg;
+static uint32_t  dataOfs;
 static bool    showExtend = true;
 static bool    showPrintable = true;
 
@@ -168,21 +423,82 @@ static list<string>::iterator histBuffPos = histBuff.end();
 /* Helpers */
 /***********/
 
-Bit32u PhysMakeProt(Bit16u selector, Bit32u offset)
+/* dest here must be a string with a minimum length of 11. */
+static char* F80ToString(int regIndex, char* dest) {
+#if C_FPU_X86
+	snprintf(dest, 11, "%08.2Lf", reinterpret_cast<long double&>(fpu.p_regs[regIndex]));
+#elif defined(HAS_LONG_DOUBLE)
+	snprintf(dest, 11, "%08.2Lf", fpu.regs_80[regIndex].v);
+#else
+	snprintf(dest, 11, "%08.2f", fpu.regs[regIndex].v);
+#endif
+	
+	return dest;
+}
+
+static bool F80TestUpdate(int regIndex) {
+	if(fpu.sw.top != oldfpu.sw.top) { /* If the top changed then all registers rotated places, thus updated. */
+		return true;
+	}
+	
+#if C_FPU_X86
+	return !(fpu.p_regs[regIndex].m1 == oldfpu.p_regs[regIndex].m1 && fpu.p_regs[regIndex].m2 == oldfpu.p_regs[regIndex].m2 && fpu.p_regs[regIndex].m3 == oldfpu.p_regs[regIndex].m3);
+#elif defined(HAS_LONG_DOUBLE)
+	return fpu.regs_80[regIndex].v != oldfpu.regs_80[regIndex].v; /* I'm certain that strict float equality can be used here. */
+#else
+	return fpu.regs[regIndex].v != oldfpu.regs[regIndex].v;
+#endif
+}
+
+static const uint64_t mem_no_address = (~0ULL);
+
+uint64_t LinMakeProt(uint16_t selector, uint32_t offset)
 {
 	Descriptor desc;
-	if (cpu.gdt.GetDescriptor(selector,desc)) return desc.GetBase()+offset;
-	return 0;
-};
 
-Bit32u GetAddress(Bit16u seg, Bit32u offset)
+    if (cpu.gdt.GetDescriptor(selector,desc)) {
+        if (selector >= 8 && desc.Type() != 0) {
+            if ( (!desc.GetExpandDown() && offset <= desc.GetLimit()) ||
+                 ( desc.GetExpandDown() && offset >  desc.GetLimit()) )
+                return desc.GetBase()+(uint64_t)offset;
+        }
+    }
+
+	return mem_no_address;
+}
+
+static bool Is16BitSegment(const uint16_t seg)
 {
-	if (seg==SegValue(cs)) return SegPhys(cs)+offset;
 	if (cpu.pmode && !(reg_flags & FLAG_VM)) {
+		if (seg == SegValue(cs))
+			return !cpu.code.big;
+
 		Descriptor desc;
-		if (cpu.gdt.GetDescriptor(seg,desc)) return PhysMakeProt(seg,offset);
+		return cpu.gdt.GetDescriptor(seg, desc) ? !desc.saved.seg.big : false;
 	}
-	return (seg<<4)+offset;
+
+	return true;
+}
+
+uint64_t GetAddress(uint16_t seg, uint32_t offset)
+{
+	/* In 16-bit modes, segment offsets wrap to 16 bits. This also normalizes
+	 * values that came from signed arithmetic (for example, -1 -> 0xFFFF). */
+	if (Is16BitSegment(seg))
+		offset &= 0xffffu;
+
+	/* For the current CS, always use the cached hidden base (SegPhys(cs)).
+	 * Real x86 segment registers have a hidden descriptor cache that is only
+	 * updated when a new selector is loaded. After LMSW sets CR0.PE=1 but
+	 * before a far jump reloads CS, cpu.pmode is true yet SegValue(cs) still
+	 * holds the previous (real-mode) value, so resolving via the GDT would
+	 * read garbage. */
+	if (seg == SegValue(cs)) return SegPhys(cs)+(uint64_t)offset;
+
+	if (cpu.pmode && !(reg_flags & FLAG_VM))
+		return LinMakeProt(seg,offset);
+
+	return ((uint64_t)seg<<4u)+offset;
 }
 
 static char empty_sel[] = { ' ',' ',0 };
@@ -205,7 +521,7 @@ bool GetDescriptorInfo(char* selname, char* out1, char* out2)
 	if (cpu.gdt.GetDescriptor(sel,desc)) {
 		switch (desc.Type()) {
 			case DESC_TASK_GATE:
-				sprintf(out1,"%s: s:%08" sBitfs(X) " type:%02X p",selname,desc.GetSelector(),desc.saved.gate.type);
+				sprintf(out1,"%s: s:%08lX type:%02X p",selname,(unsigned long)desc.GetSelector(),(int)desc.saved.gate.type);
 				sprintf(out2,"    TaskGate   dpl : %01X %1X",desc.saved.gate.dpl,desc.saved.gate.p);
 				return true;
 			case DESC_LDT:
@@ -213,31 +529,31 @@ bool GetDescriptorInfo(char* selname, char* out1, char* out2)
 			case DESC_286_TSS_B:
 			case DESC_386_TSS_A:
 			case DESC_386_TSS_B:
-				sprintf(out1,"%s: b:%08X type:%02X pag",selname,desc.GetBase(),desc.saved.seg.type);
-				sprintf(out2,"    l:%08" sBitfs(X) " dpl : %01X %1X%1X%1X",desc.GetLimit(),desc.saved.seg.dpl,desc.saved.seg.p,desc.saved.seg.avl,desc.saved.seg.g);
+				sprintf(out1,"%s: b:%08lX type:%02X pag",selname,(unsigned long)desc.GetBase(),(int)desc.saved.seg.type);
+				sprintf(out2,"    l:%08lX dpl : %01X %1X%1X%1X",(unsigned long)desc.GetLimit(),desc.saved.seg.dpl,desc.saved.seg.p,desc.saved.seg.avl,desc.saved.seg.g);
 				return true;
 			case DESC_286_CALL_GATE:
 			case DESC_386_CALL_GATE:
-				sprintf(out1,"%s: s:%08" sBitfs(X) " type:%02X p params: %02X",selname,desc.GetSelector(),desc.saved.gate.type,desc.saved.gate.paramcount);
-				sprintf(out2,"    o:%08" sBitfs(X) " dpl : %01X %1X",desc.GetOffset(),desc.saved.gate.dpl,desc.saved.gate.p);
+				sprintf(out1,"%s: s:%08lX type:%02X p params: %02X",selname,(unsigned long)desc.GetSelector(),desc.saved.gate.type,desc.saved.gate.paramcount);
+				sprintf(out2,"    o:%08lX dpl : %01X %1X",(unsigned long)desc.GetOffset(),desc.saved.gate.dpl,desc.saved.gate.p);
 				return true;
 			case DESC_286_INT_GATE:
 			case DESC_286_TRAP_GATE:
 			case DESC_386_INT_GATE:
 			case DESC_386_TRAP_GATE:
-				sprintf(out1,"%s: s:%08" sBitfs(X) " type:%02X p",selname,desc.GetSelector(),desc.saved.gate.type);
-				sprintf(out2,"    o:%08" sBitfs(X) " dpl : %01X %1X",desc.GetOffset(),desc.saved.gate.dpl,desc.saved.gate.p);
+				sprintf(out1,"%s: s:%08lX type:%02X p",selname,(unsigned long)desc.GetSelector(),desc.saved.gate.type);
+				sprintf(out2,"    o:%08lX dpl : %01X %1X",(unsigned long)desc.GetOffset(),desc.saved.gate.dpl,desc.saved.gate.p);
 				return true;
 		}
-		sprintf(out1,"%s: b:%08X type:%02X parbg",selname,desc.GetBase(),desc.saved.seg.type);
-		sprintf(out2,"    l:%08" sBitfs(X) " dpl : %01X %1X%1X%1X%1X%1X",desc.GetLimit(),desc.saved.seg.dpl,desc.saved.seg.p,desc.saved.seg.avl,desc.saved.seg.r,desc.saved.seg.big,desc.saved.seg.g);
+		sprintf(out1,"%s: b:%08lX type:%02X parbg",selname,(unsigned long)desc.GetBase(),desc.saved.seg.type);
+		sprintf(out2,"    l:%08lX dpl : %01X %1X%1X%1X%1X%1X",(unsigned long)desc.GetLimit(),desc.saved.seg.dpl,desc.saved.seg.p,desc.saved.seg.avl,desc.saved.seg.r,desc.saved.seg.big,desc.saved.seg.g);
 		return true;
 	} else {
-		strcpy(out1,"                                     ");
-		strcpy(out2,"                                     ");
+		strcpy(out1,"                                  ");
+		strcpy(out2,"                                  ");
 	}
 	return false;
-};
+}
 
 /********************/
 /* DebugVar   stuff */
@@ -250,19 +566,20 @@ public:
 
 	char*  GetName (void)                 { return name; };
 	PhysPt GetAdr  (void)                 { return adr; };
-	void   SetValue(bool has, Bit16u val) { hasvalue = has; value=val; };
-	Bit16u GetValue(void)                 { return value; };
+	void   SetValue(bool has, uint16_t val) { hasvalue = has; value=val; };
+	uint16_t GetValue(void)                 { return value; };
 	bool   HasValue(void)                 { return hasvalue; };
 
 private:
 	PhysPt  adr;
 	char    name[16];
 	bool    hasvalue;
-	Bit16u  value;
+	uint16_t  value;
 
 public:
 	static void       InsertVariable(char* name, PhysPt adr);
-	static CDebugVar* FindVar       (PhysPt adr);
+	static CDebugVar* FindVar       (PhysPt pt);
+	static CDebugVar* FindVar       (const std::string& name);
 	static void       DeleteAll     ();
 	static bool       SaveVars      (char* name);
 	static bool       LoadVars      (char* name);
@@ -272,14 +589,54 @@ public:
 
 std::vector<CDebugVar*> CDebugVar::varList;
 
+static void AnnotateDirectBranch(char* line, const size_t line_size)
+{
+	char* mnemonic = line;
+	while (*mnemonic == ' ' || *mnemonic == '\t') ++mnemonic;
+
+	char* operand = mnemonic;
+	while (isalpha(static_cast<unsigned char>(*operand))) ++operand;
+	const std::string instruction(mnemonic, operand - mnemonic);
+	if (instruction != "call" && instruction != "jmp" &&
+	    (instruction.empty() || instruction[0] != 'j') &&
+	    instruction.compare(0, 4, "loop") != 0)
+		return;
+
+	while (*operand == ' ' || *operand == '\t') ++operand;
+	for (const char* qualifier : {"far ", "near ", "short "}) {
+		const size_t length = strlen(qualifier);
+		if (strncmp(operand, qualifier, length) == 0) {
+			operand += length;
+			break;
+		}
+	}
+
+	char* end = operand;
+	while (isxdigit(static_cast<unsigned char>(*end))) ++end;
+	if (end == operand || (*end != '\0' && *end != ' ' && *end != '\t')) return;
+
+	char* parse_end = nullptr;
+	const unsigned long target = strtoul(operand, &parse_end, 16);
+	if (parse_end != end || target > UINT32_MAX) return;
+
+	CDebugVar* variable = CDebugVar::FindVar(static_cast<PhysPt>(target));
+	if (!variable) return;
+
+	const size_t used = strlen(line);
+	const size_t available = used < line_size ? line_size - used : 0;
+	if (available > 1)
+		snprintf(line + used, available, " <%s>", variable->GetName());
+}
+
 
 /********************/
 /* Breakpoint stuff */
 /********************/
 
+bool mustCompleteInstruction = false;
 bool skipFirstInstruction = false;
 
-enum EBreakpoint { BKPNT_UNKNOWN, BKPNT_PHYSICAL, BKPNT_INTERRUPT, BKPNT_MEMORY, BKPNT_MEMORY_PROT, BKPNT_MEMORY_LINEAR };
+enum EBreakpoint { BKPNT_UNKNOWN, BKPNT_PHYSICAL, BKPNT_INTERRUPT, BKPNT_MEMORY, BKPNT_MEMORY_PROT, BKPNT_MEMORY_LINEAR, BKPNT_MEMORY_FREEZE };
 
 #define BPINT_ALL 0x100
 
@@ -288,13 +645,13 @@ class CBreakpoint
 public:
 
 	CBreakpoint(void);
-	void					SetAddress		(Bit16u seg, Bit32u off)	{ location = GetAddress(seg,off); type = BKPNT_PHYSICAL; segment = seg; offset = off; };
+	void					SetAddress		(uint16_t seg, uint32_t off)	{ location = (PhysPt)GetAddress(seg,off); type = BKPNT_PHYSICAL; segment = seg; offset = off; };
 	void					SetAddress		(PhysPt adr)				{ location = adr; type = BKPNT_PHYSICAL; };
-	void					SetInt			(Bit8u _intNr, Bit16u ah, Bit16u al)	{ intNr = _intNr, ahValue = ah; alValue = al; type = BKPNT_INTERRUPT; };
+	void					SetInt			(uint8_t _intNr, uint16_t ah, uint16_t al)	{ intNr = _intNr; ahValue = ah; alValue = al; type = BKPNT_INTERRUPT; };
 	void					SetOnce			(bool _once)				{ once = _once; };
 	void					SetType			(EBreakpoint _type)			{ type = _type; };
-	void					SetValue		(Bit8u value)				{ ahValue = value; };
-	void					SetOther		(Bit8u other)				{ alValue = other; };
+	void					SetValue		(uint8_t value)				{ ahValue = value; };
+	void					SetOther		(uint8_t other)				{ alValue = other; };	
 
 	bool					IsActive		(void)						{ return active; };
 	void					Activate		(bool _active);
@@ -302,57 +659,61 @@ public:
 	EBreakpoint				GetType			(void)						{ return type; };
 	bool					GetOnce			(void)						{ return once; };
 	PhysPt					GetLocation		(void)						{ return location; };
-	Bit16u					GetSegment		(void)						{ return segment; };
-	Bit32u					GetOffset		(void)						{ return offset; };
-	Bit8u					GetIntNr		(void)						{ return intNr; };
-	Bit16u					GetValue		(void)						{ return ahValue; };
-	Bit16u					GetOther		(void)						{ return alValue; };
+	uint16_t					GetSegment		(void)						{ return segment; };
+	uint32_t					GetOffset		(void)						{ return offset; };
+	uint8_t					GetIntNr		(void)						{ return intNr; };
+	uint16_t					GetValue		(void)						{ return ahValue; };
+	uint16_t					GetOther		(void)						{ return alValue; };
 
 	// statics
-	static CBreakpoint*		AddBreakpoint		(Bit16u seg, Bit32u off, bool once);
-	static CBreakpoint*		AddIntBreakpoint	(Bit8u intNum, Bit16u ah, Bit16u al, bool once);
-	static CBreakpoint*		AddMemBreakpoint	(Bit16u seg, Bit32u off);
+	static CBreakpoint*		AddBreakpoint		(uint16_t seg, uint32_t off, bool once);
+	static CBreakpoint*		AddIntBreakpoint	(uint8_t intNum, uint16_t ah, uint16_t al, bool once);
+	static CBreakpoint*		AddMemBreakpoint	(uint16_t seg, uint32_t off);
 	static void				DeactivateBreakpoints();
 	static void				ActivateBreakpoints	();
 	static void				ActivateBreakpointsExceptAt(PhysPt adr);
-	static bool				CheckBreakpoint		(PhysPt adr);
-	static bool				CheckBreakpoint		(Bitu seg, Bitu off);
-	static bool				CheckIntBreakpoint	(PhysPt adr, Bit8u intNr, Bit16u ahValue, Bit16u alValue);
-	static CBreakpoint*		FindPhysBreakpoint	(Bit16u seg, Bit32u off, bool once);
+	static bool				CheckBreakpoint		(uint16_t seg, uint32_t off);
+	static bool				CheckIntBreakpoint	(PhysPt adr, uint8_t intNr, uint16_t ahValue, uint16_t alValue);
+	static CBreakpoint*		FindPhysBreakpoint	(uint16_t seg, uint32_t off, bool once);
 	static CBreakpoint*		FindOtherActiveBreakpoint(PhysPt adr, CBreakpoint* skip);
-	static bool				IsBreakpoint		(Bit16u seg, Bit32u off);
-	static bool				DeleteBreakpoint	(Bit16u seg, Bit32u off);
-	static bool				DeleteByIndex		(Bit16u index);
+	static bool				IsBreakpoint		(uint16_t seg, uint32_t off);
+	static bool				DeleteBreakpoint	(uint16_t seg, uint32_t off);
+	static bool				DeleteBreakpoint		(CBreakpoint* breakpoint);
+	static bool				DeleteByIndex		(uint16_t index);
 	static void				DeleteAll			(void);
 	static void				ShowList			(void);
+	static CBreakpoint*				ConsumeLastTriggered			(void);
 
 
 private:
 	EBreakpoint	type;
 	// Physical
 	PhysPt		location;
-	Bit8u		oldData;
-	Bit16u		segment;
-	Bit32u		offset;
+#if !C_HEAVY_DEBUG
+	uint8_t		oldData;
+#endif
+	uint16_t		segment;
+	uint32_t		offset;
 	// Int
-	Bit8u		intNr;
-	Bit16u		ahValue;
-	Bit16u		alValue;
+	uint8_t		intNr;
+	uint16_t		ahValue;
+	uint16_t		alValue;
 	// Shared
 	bool		active;
 	bool		once;
 
 	static std::list<CBreakpoint*>	BPoints;
+	static CBreakpoint*	lastTriggered;
 #if C_HEAVY_DEBUG
 	friend bool DEBUG_HeavyIsBreakpoint(void);
 #endif
 };
 
-CBreakpoint::CBreakpoint(void):
-type(BKPNT_UNKNOWN),
-location(0),oldData(0xCC),
-segment(0),offset(0),intNr(0),ahValue(0),alValue(0),
-active(false),once(false){ };
+CBreakpoint::CBreakpoint(void):type(BKPNT_UNKNOWN),location(0),
+#if !C_HEAVY_DEBUG
+oldData(0xCC),
+#endif
+segment(0),offset(0),intNr(0),ahValue(0),alValue(0),active(false),once(false) { }
 
 void CBreakpoint::Activate(bool _active)
 {
@@ -360,7 +721,7 @@ void CBreakpoint::Activate(bool _active)
 	if (GetType() == BKPNT_PHYSICAL) {
 		if (_active) {
 			// Set 0xCC and save old value
-			Bit8u data = mem_readb(location);
+			uint8_t data = mem_readb(location);
 			if (data != 0xCC) {
 				oldData = data;
 				mem_writeb(location,0xCC);
@@ -382,7 +743,7 @@ void CBreakpoint::Activate(bool _active)
 					DEBUG_ShowMsg("DEBUG: Internal error while deactivating breakpoint.\n");
 
 				// Check if we are the last active breakpoint at this location
-				bool otherActive = (FindOtherActiveBreakpoint(location, this) != 0);
+				bool otherActive = (FindOtherActiveBreakpoint(location, this) != nullptr);
 
 				// If so, remove 0xCC and set old value
 				if (!otherActive)
@@ -392,30 +753,31 @@ void CBreakpoint::Activate(bool _active)
 	}
 #endif
 	active = _active;
-};
+}
 
 // Statics
 std::list<CBreakpoint*> CBreakpoint::BPoints;
+CBreakpoint* CBreakpoint::lastTriggered = nullptr;
 
-CBreakpoint* CBreakpoint::AddBreakpoint(Bit16u seg, Bit32u off, bool once)
+CBreakpoint* CBreakpoint::AddBreakpoint(uint16_t seg, uint32_t off, bool once)
 {
 	CBreakpoint* bp = new CBreakpoint();
 	bp->SetAddress		(seg,off);
 	bp->SetOnce			(once);
 	BPoints.push_front	(bp);
 	return bp;
-};
+}
 
-CBreakpoint* CBreakpoint::AddIntBreakpoint(Bit8u intNum, Bit16u ah, Bit16u al, bool once)
+CBreakpoint* CBreakpoint::AddIntBreakpoint(uint8_t intNum, uint16_t ah, uint16_t al, bool once)
 {
 	CBreakpoint* bp = new CBreakpoint();
 	bp->SetInt			(intNum,ah,al);
 	bp->SetOnce			(once);
 	BPoints.push_front	(bp);
 	return bp;
-};
+}
 
-CBreakpoint* CBreakpoint::AddMemBreakpoint(Bit16u seg, Bit32u off)
+CBreakpoint* CBreakpoint::AddMemBreakpoint(uint16_t seg, uint32_t off)
 {
 	CBreakpoint* bp = new CBreakpoint();
 	bp->SetAddress		(seg,off);
@@ -423,7 +785,7 @@ CBreakpoint* CBreakpoint::AddMemBreakpoint(Bit16u seg, Bit32u off)
 	bp->SetType			(BKPNT_MEMORY);
 	BPoints.push_front	(bp);
 	return bp;
-};
+}
 
 void CBreakpoint::ActivateBreakpoints()
 {
@@ -451,22 +813,23 @@ void CBreakpoint::ActivateBreakpointsExceptAt(PhysPt adr)
 		if (bp->GetType() == BKPNT_PHYSICAL && bp->GetLocation() == adr)
 			continue;
 		bp->Activate(true);
-	};
-};
+	}
+}
 
-bool CBreakpoint::CheckBreakpoint(Bitu seg, Bitu off)
+bool CBreakpoint::CheckBreakpoint(uint16_t seg, uint32_t off)
 // Checks if breakpoint is valid and should stop execution
 {
 	// Quick exit if there are no breakpoints
 	if (BPoints.empty()) return false;
 
 	// Search matching breakpoint
-	std::list<CBreakpoint*>::iterator i;
-	CBreakpoint* bp;
-	for(i=BPoints.begin(); i != BPoints.end(); ++i) {
-		bp = (*i);
-		if ((bp->GetType()==BKPNT_PHYSICAL) && bp->IsActive() && (bp->GetSegment()==seg) && (bp->GetOffset()==off)) {
-			// Found, 
+	for (auto i = BPoints.begin(); i != BPoints.end(); ++i) {
+		CBreakpoint *bp = (*i);
+
+		if ((bp->GetType() == BKPNT_PHYSICAL) && bp->IsActive() &&
+		    (bp->GetLocation() == GetAddress(seg, off))) {
+			// Found
+			lastTriggered = bp;
 			if (bp->GetOnce()) {
 				// delete it, if it should only be used once
 				(BPoints.erase)(i);
@@ -482,11 +845,11 @@ bool CBreakpoint::CheckBreakpoint(Bitu seg, Bitu off)
 				}
 			}
 			return true;
-		} 
+		}
 #if C_HEAVY_DEBUG
 		// Memory breakpoint support
 		else if (bp->IsActive()) {
-			if ((bp->GetType()==BKPNT_MEMORY) || (bp->GetType()==BKPNT_MEMORY_PROT) || (bp->GetType()==BKPNT_MEMORY_LINEAR)) {
+			if ((bp->GetType()==BKPNT_MEMORY) || (bp->GetType()==BKPNT_MEMORY_PROT) || (bp->GetType()==BKPNT_MEMORY_LINEAR) || (bp->GetType()==BKPNT_MEMORY_FREEZE)) {
 				// Watch Protected Mode Memoryonly in pmode
 				if (bp->GetType()==BKPNT_MEMORY_PROT) {
 					// Check if pmode is active
@@ -499,32 +862,39 @@ bool CBreakpoint::CheckBreakpoint(Bitu seg, Bitu off)
 
 				Bitu address; 
 				if (bp->GetType()==BKPNT_MEMORY_LINEAR) address = bp->GetOffset();
-				else address = GetAddress(bp->GetSegment(),bp->GetOffset());
-				Bit8u value=0;
-				if (mem_readb_checked(address,&value)) return false;
+				else address = (Bitu)GetAddress(bp->GetSegment(),bp->GetOffset());
+				uint8_t value=0;
+				if (mem_readb_checked((PhysPt)address,&value)) return false;
 				if (bp->GetValue() != value) {
 					// Yup, memory value changed
+                    if (bp->GetType()==BKPNT_MEMORY_FREEZE){
+                        mem_writeb_checked((PhysPt)address,bp->GetValue());
+                        return false;
+                    }
 					DEBUG_ShowMsg("DEBUG: Memory breakpoint %s: %04X:%04X - %02X -> %02X\n",(bp->GetType()==BKPNT_MEMORY_PROT)?"(Prot)":"",bp->GetSegment(),bp->GetOffset(),bp->GetValue(),value);
 					bp->SetValue(value);
+					lastTriggered = bp;
 					return true;
-				};
+				}
 			}
-		};
+		}
 #endif
-	};
+	}
 	return false;
-};
+}
 
-bool CBreakpoint::CheckIntBreakpoint(PhysPt adr, Bit8u intNr, Bit16u ahValue, Bit16u alValue)
+bool CBreakpoint::CheckIntBreakpoint(PhysPt adr, uint8_t intNr, uint16_t ahValue, uint16_t alValue)
 // Checks if interrupt breakpoint is valid and should stop execution
 {
 	if (BPoints.empty()) return false;
 
+    // unused
+    (void)adr;
+
 	// Search matching breakpoint
 	std::list<CBreakpoint*>::iterator i;
-	CBreakpoint* bp;
 	for(i=BPoints.begin(); i != BPoints.end(); ++i) {
-		bp = (*i);
+		CBreakpoint* bp = (*i);
 		if ((bp->GetType()==BKPNT_INTERRUPT) && bp->IsActive() && (bp->GetIntNr()==intNr)) {
 			if (((bp->GetValue()==BPINT_ALL) || (bp->GetValue()==ahValue)) && ((bp->GetOther()==BPINT_ALL) || (bp->GetOther()==alValue))) {
 				// Ignore it once ?
@@ -537,25 +907,25 @@ bool CBreakpoint::CheckIntBreakpoint(PhysPt adr, Bit8u intNr, Bit16u ahValue, Bi
 				}
 				return true;
 			}
-		};
-	};
+		}
+	}
 	return false;
-};
+}
 
 void CBreakpoint::DeleteAll()
 {
 	std::list<CBreakpoint*>::iterator i;
-	CBreakpoint* bp;
 	for(i=BPoints.begin(); i != BPoints.end(); ++i) {
-		bp = (*i);
+		CBreakpoint* bp = (*i);
 		bp->Activate(false);
 		delete bp;
-	};
+	}
 	(BPoints.clear)();
-};
+	lastTriggered = nullptr;
+}
 
 
-bool CBreakpoint::DeleteByIndex(Bit16u index)
+bool CBreakpoint::DeleteByIndex(uint16_t index)
 {
 	// Search matching breakpoint
 	int nr = 0;
@@ -570,13 +940,13 @@ bool CBreakpoint::DeleteByIndex(Bit16u index)
 			return true;
 		}
 		nr++;
-	};
+	}
 	return false;
-};
+}
 
-CBreakpoint* CBreakpoint::FindPhysBreakpoint(Bit16u seg, Bit32u off, bool once)
+CBreakpoint* CBreakpoint::FindPhysBreakpoint(uint16_t seg, uint32_t off, bool once)
 {
-	if (BPoints.empty()) return 0;
+	if (BPoints.empty()) return nullptr;
 #if !C_HEAVY_DEBUG
 	PhysPt adr = GetAddress(seg, off);
 #endif
@@ -597,7 +967,7 @@ CBreakpoint* CBreakpoint::FindPhysBreakpoint(Bit16u seg, Bit32u off, bool once)
 			return bp;
 	}
 
-	return 0;
+	return nullptr;
 }
 
 CBreakpoint* CBreakpoint::FindOtherActiveBreakpoint(PhysPt adr, CBreakpoint* skip)
@@ -608,27 +978,55 @@ CBreakpoint* CBreakpoint::FindOtherActiveBreakpoint(PhysPt adr, CBreakpoint* ski
 		if (bp != skip && bp->GetType() == BKPNT_PHYSICAL && bp->GetLocation() == adr && bp->IsActive())
 			return bp;
 	}
-	return 0;
+	return nullptr;
 }
 
 // is there a permanent breakpoint at address ?
-bool CBreakpoint::IsBreakpoint(Bit16u seg, Bit32u off)
+bool CBreakpoint::IsBreakpoint(uint16_t seg, uint32_t off)
 {
-	return FindPhysBreakpoint(seg, off, false) != 0;
+	return FindPhysBreakpoint(seg, off, false) != nullptr;
 }
 
-bool CBreakpoint::DeleteBreakpoint(Bit16u seg, Bit32u off)
+bool CBreakpoint::DeleteBreakpoint(uint16_t seg, uint32_t off)
 {
 	CBreakpoint* bp = FindPhysBreakpoint(seg, off, false);
-	if (bp) {
-		BPoints.remove(bp);
-		delete bp;
+#if defined(C_DOSBOX_AGENT)
+    return DeleteBreakpoint(bp);
+#else
+    if(bp) {
+        BPoints.remove(bp);
+        delete bp;
+        return true;
+    }
+    return false;
+#endif
+}
+
+#if defined(C_DOSBOX_AGENT)
+bool CBreakpoint::DeleteBreakpoint(CBreakpoint* breakpoint)
+{
+	if (breakpoint == nullptr)
+		return false;
+	for (std::list<CBreakpoint*>::iterator it = BPoints.begin(); it != BPoints.end(); ++it) {
+		if (*it != breakpoint)
+			continue;
+		BPoints.erase(it);
+		breakpoint->Activate(false);
+		if (lastTriggered == breakpoint)
+			lastTriggered = nullptr;
+		delete breakpoint;
 		return true;
 	}
-
 	return false;
 }
 
+CBreakpoint* CBreakpoint::ConsumeLastTriggered(void)
+{
+	CBreakpoint* result = lastTriggered;
+	lastTriggered = nullptr;
+	return result;
+}
+#endif // C_DOSBOX_AGENT
 
 void CBreakpoint::ShowList(void)
 {
@@ -649,48 +1047,201 @@ void CBreakpoint::ShowList(void)
 			DEBUG_ShowMsg("%02X. BPPM %04X:%08X (%02X)\n",nr,bp->GetSegment(),bp->GetOffset(),bp->GetValue());
 		} else if (bp->GetType()==BKPNT_MEMORY_LINEAR ) {
 			DEBUG_ShowMsg("%02X. BPLM %08X (%02X)\n",nr,bp->GetOffset(),bp->GetValue());
-		};
+        } else if (bp->GetType()==BKPNT_MEMORY_FREEZE ) {
+	        DEBUG_ShowMsg("%02X. FM %08X (%02X)\n",nr,bp->GetOffset(),bp->GetValue());
+		}
 		nr++;
 	}
-};
+}
 
 bool DEBUG_Breakpoint(void)
 {
+	if (inhibit_int_breakpoint) return false; /* or else stepping over INT 21h when BPINT 21h does nothing */
 	/* First get the physical address and check for a set Breakpoint */
 	if (!CBreakpoint::CheckBreakpoint(SegValue(cs),reg_eip)) return false;
 	// Found. Breakpoint is valid
-	PhysPt where=GetAddress(SegValue(cs),reg_eip);
+//	PhysPt where=(PhysPt)GetAddress(SegValue(cs),reg_eip);
 	CBreakpoint::DeactivateBreakpoints();	// Deactivate all breakpoints
 	return true;
-};
+}
 
-bool DEBUG_IntBreakpoint(Bit8u intNum)
+bool DEBUG_IntBreakpoint(uint8_t intNum)
 {
+	if (inhibit_int_breakpoint) return false; /* or else stepping over INT 21h when BPINT 21h does nothing */
 	/* First get the physical address and check for a set Breakpoint */
-	PhysPt where=GetAddress(SegValue(cs),reg_eip);
+	PhysPt where=(PhysPt)GetAddress(SegValue(cs),reg_eip);
 	if (!CBreakpoint::CheckIntBreakpoint(where,intNum,reg_ah,reg_al)) return false;
 	// Found. Breakpoint is valid
 	CBreakpoint::DeactivateBreakpoints();	// Deactivate all breakpoints
 	return true;
-};
+}
 
 static bool StepOver()
 {
 	exitLoop = false;
-	PhysPt start=GetAddress(SegValue(cs),reg_eip);
+	PhysPt start=(PhysPt)GetAddress(SegValue(cs),reg_eip);
 	char dline[200];Bitu size;
 	size=DasmI386(dline, start, reg_eip, cpu.code.big);
 
 	if (strstr(dline,"call") || strstr(dline,"int") || strstr(dline,"loop") || strstr(dline,"rep")) {
 		// Don't add a temporary breakpoint if there's already one here
-		if (!CBreakpoint::FindPhysBreakpoint(SegValue(cs), reg_eip+size, true))
-			CBreakpoint::AddBreakpoint(SegValue(cs),reg_eip+size, true);
+		if (!CBreakpoint::FindPhysBreakpoint(SegValue(cs), (uint32_t)(reg_eip+size), true))
+			CBreakpoint::AddBreakpoint(SegValue(cs),(uint32_t)(reg_eip+size), true);
 		debugging=false;
+
+        logBuffSuppressConsole = false;
+        if (logBuffSuppressConsoleNeedUpdate) {
+            logBuffSuppressConsoleNeedUpdate = false;
+            DEBUG_RefreshPage(0);
+        }
+
 		DrawCode();
+		mainMenu.get_item("mapper_debugger").check(false).refresh_item(mainMenu);
 		return true;
 	} 
 	return false;
-};
+}
+
+#if defined(C_DOSBOX_AGENT)
+void DrawRegistersUpdateOld(void);
+int32_t DEBUG_Run(int32_t amount,bool quickexit);
+bool ParseCommand(char* str);
+
+bool DEBUG_AgentStep(bool over, bool* continued)
+{
+	if (continued == nullptr || !debugging || debug_running)
+		return false;
+
+	DEBUG_AgentClearLastBreakpoint();
+	DrawRegistersUpdateOld();
+	if (over && StepOver()) {
+		mustCompleteInstruction = true;
+		inhibit_int_breakpoint = true;
+		DEBUG_Run(1,false);
+		inhibit_int_breakpoint = false;
+		mustCompleteInstruction = false;
+		*continued = true;
+		return true;
+	}
+
+	exitLoop = false;
+	mustCompleteInstruction = true;
+	DEBUG_Run(1,true);
+	mustCompleteInstruction = false;
+	*continued = false;
+	return true;
+}
+
+bool DEBUG_AgentResumeAfterTerminate(void)
+{
+	if (!debugging || debug_running)
+		return true;
+
+	// ParseCommand("RUN") always executes one instruction before returning to
+	// the normal loop. TerminateTarget has already restored CS:IP to the
+	// callback stop trampoline that must be observed by the enclosing
+	// CALLBACK_RunRealInt invocation. Stepping here consumes that trampoline
+	// inside the debugger and strands the synchronous DEBUGBOX command frame.
+	DrawRegistersUpdateOld();
+	debug_running = false;
+	debugging = false;
+	DrawCode();
+	DrawInput();
+	logBuffSuppressConsole = false;
+	if (logBuffSuppressConsoleNeedUpdate) {
+		logBuffSuppressConsoleNeedUpdate = false;
+		DEBUG_RefreshPage(0);
+	}
+	CBreakpoint::ActivateBreakpoints();
+	mainMenu.get_item("debugger_rundebug").check(false).refresh_item(mainMenu);
+	mainMenu.get_item("debugger_runnormal").check(true).refresh_item(mainMenu);
+	mainMenu.get_item("debugger_runwatch").check(false).refresh_item(mainMenu);
+	DOSBOX_SetNormalLoop();
+	GFX_SetTitle(-1,-1,-1,is_paused);
+	return true;
+}
+
+bool DEBUG_AgentCanStartTarget(void)
+{
+#if !defined(OSFREE)
+    return !debugging && !debug_running && !debugger_break_on_exec && debugger_box_depth == 0;
+#else
+	return false;
+#endif
+}
+
+uint64_t DEBUG_AgentEntryBreakpointSequence(void)
+{
+	return agent_entry_breakpoint_sequence.load(std::memory_order_relaxed);
+}
+
+bool DEBUG_AgentCreateExecutionBreakpoint(uint16_t seg, uint32_t off, bool once, uintptr_t* handle)
+{
+	if (handle == nullptr || GetAddress(seg,off) == mem_no_address)
+		return false;
+	CBreakpoint* breakpoint = CBreakpoint::AddBreakpoint(seg,off,once);
+	*handle = reinterpret_cast<uintptr_t>(breakpoint);
+	return breakpoint != nullptr;
+}
+
+bool DEBUG_AgentCreateMemoryBreakpoint(uint16_t seg,
+                                       uint32_t off,
+                                       bool protected_mode,
+                                       bool linear,
+                                       uintptr_t* handle)
+{
+#if C_HEAVY_DEBUG
+	if (handle == nullptr || (protected_mode && linear))
+		return false;
+	const uint64_t address = linear ? static_cast<uint64_t>(off) : GetAddress(seg,off);
+	if (address == mem_no_address)
+		return false;
+	uint8_t value = 0;
+	if (mem_readb_checked(static_cast<PhysPt>(address), &value))
+		return false;
+	CBreakpoint* breakpoint = CBreakpoint::AddMemBreakpoint(seg,off);
+	if (breakpoint == nullptr)
+		return false;
+	if (protected_mode)
+		breakpoint->SetType(BKPNT_MEMORY_PROT);
+	else if (linear)
+		breakpoint->SetType(BKPNT_MEMORY_LINEAR);
+	breakpoint->SetValue(value);
+	*handle = reinterpret_cast<uintptr_t>(breakpoint);
+	return true;
+#else
+	(void)seg;
+	(void)off;
+	(void)protected_mode;
+	(void)linear;
+	(void)handle;
+	return false;
+#endif
+}
+
+bool DEBUG_AgentDeleteBreakpoint(uintptr_t handle)
+{
+	return CBreakpoint::DeleteBreakpoint(reinterpret_cast<CBreakpoint*>(handle));
+}
+
+uintptr_t DEBUG_AgentConsumeLastBreakpoint(void)
+{
+	return reinterpret_cast<uintptr_t>(CBreakpoint::ConsumeLastTriggered());
+}
+
+void DEBUG_AgentClearLastBreakpoint(void)
+{
+	(void)CBreakpoint::ConsumeLastTriggered();
+}
+
+#if C_HEAVY_DEBUG
+bool DEBUG_AgentStartTrace(uint32_t instruction_count);
+bool DEBUG_AgentStopTrace(uint32_t* event_count);
+bool DEBUG_AgentTraceIsActive(void);
+void DEBUG_AgentCopyTraceEvents(std::vector<DEBUG_AgentTraceEvent>* events);
+#endif
+
+#endif // C_DEBUG && C_DOSBOX_AGENT
 
 bool DEBUG_ExitLoop(void)
 {
@@ -703,66 +1254,191 @@ bool DEBUG_ExitLoop(void)
 		return true;
 	}
 	return false;
-};
+}
 
 /********************/
 /*   Draw windows   */
 /********************/
 
 static void DrawData(void) {
+	if (dbg.win_main == NULL || dbg.win_data == NULL)
+		return;
 
-	Bit8u ch;
-	Bit32u add = dataOfs;
-	Bit32u address;
+	uint8_t ch;
+	uint32_t add = dataOfs;
+	uint64_t address;
+	int w,h,y;
+
 	/* Data win */	
-	for (int y=0; y<8; y++) {
+	getmaxyx(dbg.win_data,h,w);
+
+	if ((paging.enabled || cpu.pmode) && dbg.data_view != DBGBlock::DATV_PHYSICAL) h--;
+
+	for (y=0;y<h;y++) {
 		// Address
-		if (add<0x10000) mvwprintw (dbg.win_data,y,0,"%04X:%04X     ",dataSeg,add);
-		else mvwprintw (dbg.win_data,y,0,"%04X:%08X ",dataSeg,add);
-		for (int x=0; x<16; x++) {
-			address = GetAddress(dataSeg,add);
-			if (mem_readb_checked(address,&ch)) ch=0;
-			mvwprintw (dbg.win_data,y,14+3*x,"%02X",ch);
-			if (showPrintable) {
-				if (ch<32 || !isprint(*reinterpret_cast<unsigned char*>(&ch))) ch='.';
-				mvwaddch (dbg.win_data,y,63+x,ch);
-			} else {
+		if (dbg.data_view == DBGBlock::DATV_SEGMENTED) {
+			wattrset (dbg.win_data,0);
+			mvwprintw (dbg.win_data,y,0,"%04X:%08X ",dataSeg,add);
+		}
+		else {
+			wattrset (dbg.win_data,0);
+			mvwprintw (dbg.win_data,y,0,"     %08X ",add);
+		}
+
+		if (dbg.data_view == DBGBlock::DATV_PHYSICAL) {
+			for (int x=0; x<16; x++) {
+				ch = physdev_readb(add);
+				wattrset (dbg.win_data,0);
+				mvwprintw (dbg.win_data,y,14+3*x,"%02X",ch);
+				if(showPrintable) {
+					if (ch<32 || !isprint(ch)) ch='.';
+					mvwaddch(dbg.win_data, y, 63 + x, ch);
+				} else {
 #ifdef __PDCURSES__
-				mvwaddrawch (dbg.win_data,y,63+x,ch);
+					mvwaddrawch(dbg.win_data, y, 63 + x, ch);
 #else
-				if (ch<32) ch='.';
-				mvwaddch (dbg.win_data,y,63+x,ch);
+					if(ch < 32) ch = '.';
+					mvwaddch(dbg.win_data, y, 63 + x, ch);
 #endif
+				}
+
+				add++;
 			}
-			add++;
-		};
+		}
+		else {
+			for (int x=0; x<16; x++) {
+				if (dbg.data_view == DBGBlock::DATV_SEGMENTED)
+					address = GetAddress(dataSeg,add);
+				else
+					address = add;
+
+				if (address != mem_no_address) {
+					if (!mem_readb_checked((PhysPt)address,&ch)) {
+						wattrset (dbg.win_data,0);
+						mvwprintw (dbg.win_data,y,14+3*x,"%02X",ch);
+						if(showPrintable) {
+							if (ch<32 || !isprint(ch)) ch='.';
+							mvwprintw (dbg.win_data,y,63+x,"%c",ch);
+						} else mvwaddch(dbg.win_data,y,63+x,ch);
+					}
+					else {
+						wattrset (dbg.win_data, COLOR_PAIR(PAIR_BYELLOW_BLACK));
+						mvwprintw (dbg.win_data,y,14+3*x,"pf");
+						mvwprintw (dbg.win_data,y,63+x,".");
+					}
+				}
+				else {
+					wattrset (dbg.win_data, COLOR_PAIR(PAIR_BYELLOW_BLACK));
+					mvwprintw (dbg.win_data,y,14+3*x,"na");
+					mvwprintw (dbg.win_data,y,63+x,".");
+				}
+
+				add++;
+			}
+		}
 	}
+
+	if ((paging.enabled || cpu.pmode) && dbg.data_view != DBGBlock::DATV_PHYSICAL) {
+		/* one line was set aside for this information */
+		wattrset (dbg.win_data,0);
+		if (dbg.data_view == DBGBlock::DATV_SEGMENTED) {
+			address = GetAddress(dataSeg,dataOfs);
+			if (address != mem_no_address)
+				mvwprintw (dbg.win_data,y,0," LIN=%08X ",(unsigned int)address);
+			else
+				mvwprintw (dbg.win_data,y,0," LIN=XXXXXXXX ");
+		}
+		else {
+			address = dataOfs;
+			mvwprintw (dbg.win_data,y,0,"              ");
+		}
+
+		if (!mem_readb_checked((PhysPt)address,&ch)) {
+			Bitu naddr = PAGING_GetPhysicalAddress((PhysPt)address);
+			mvwprintw (dbg.win_data,y,14,"PHY=%08X ",(unsigned int)naddr);
+		}
+		else {
+			mvwprintw (dbg.win_data,y,14,"PHY=XXXXXXXX ");
+		}
+
+		wclrtoeol(dbg.win_data);
+
+		y++;
+	}
+
 	wrefresh(dbg.win_data);
-};
+}
+
+void DrawRegistersUpdateOld(void) {
+	/* Main Registers */
+	oldregs.eax=reg_eax;
+	oldregs.ebx=reg_ebx;
+	oldregs.ecx=reg_ecx;
+	oldregs.edx=reg_edx;
+
+	oldregs.esi=reg_esi;
+	oldregs.edi=reg_edi;
+	oldregs.ebp=reg_ebp;
+	oldregs.esp=reg_esp;
+	oldregs.eip=reg_eip;
+
+	oldsegs[ds].val=SegValue(ds);
+	oldsegs[es].val=SegValue(es);
+	oldsegs[fs].val=SegValue(fs);
+	oldsegs[gs].val=SegValue(gs);
+	oldsegs[ss].val=SegValue(ss);
+	oldsegs[cs].val=SegValue(cs);
+	
+	oldfpu = fpu; /* Slow? */
+
+	/*Individual flags*/
+	oldflags = reg_flags;
+
+	oldcpucpl=cpu.cpl;
+}
+
+extern bool do_pse;
+
+bool CPU_IsHLTed(void);
 
 static void DrawRegisters(void) {
+	if (dbg.win_main == NULL || dbg.win_reg == NULL)
+		return;
+
 	/* Main Registers */
-	SetColor(reg_eax!=oldregs.eax);oldregs.eax=reg_eax;mvwprintw (dbg.win_reg,0,4,"%08X",reg_eax);
-	SetColor(reg_ebx!=oldregs.ebx);oldregs.ebx=reg_ebx;mvwprintw (dbg.win_reg,1,4,"%08X",reg_ebx);
-	SetColor(reg_ecx!=oldregs.ecx);oldregs.ecx=reg_ecx;mvwprintw (dbg.win_reg,2,4,"%08X",reg_ecx);
-	SetColor(reg_edx!=oldregs.edx);oldregs.edx=reg_edx;mvwprintw (dbg.win_reg,3,4,"%08X",reg_edx);
+	SetColor(reg_eax!=oldregs.eax);mvwprintw (dbg.win_reg,0,4,"%08X",reg_eax);
+	SetColor(reg_ebx!=oldregs.ebx);mvwprintw (dbg.win_reg,1,4,"%08X",reg_ebx);
+	SetColor(reg_ecx!=oldregs.ecx);mvwprintw (dbg.win_reg,2,4,"%08X",reg_ecx);
+	SetColor(reg_edx!=oldregs.edx);mvwprintw (dbg.win_reg,3,4,"%08X",reg_edx);
 
-	SetColor(reg_esi!=oldregs.esi);oldregs.esi=reg_esi;mvwprintw (dbg.win_reg,0,18,"%08X",reg_esi);
-	SetColor(reg_edi!=oldregs.edi);oldregs.edi=reg_edi;mvwprintw (dbg.win_reg,1,18,"%08X",reg_edi);
-	SetColor(reg_ebp!=oldregs.ebp);oldregs.ebp=reg_ebp;mvwprintw (dbg.win_reg,2,18,"%08X",reg_ebp);
-	SetColor(reg_esp!=oldregs.esp);oldregs.esp=reg_esp;mvwprintw (dbg.win_reg,3,18,"%08X",reg_esp);
-	SetColor(reg_eip!=oldregs.eip);oldregs.eip=reg_eip;mvwprintw (dbg.win_reg,1,42,"%08X",reg_eip);
+	SetColor(reg_esi!=oldregs.esi);mvwprintw (dbg.win_reg,0,18,"%08X",reg_esi);
+	SetColor(reg_edi!=oldregs.edi);mvwprintw (dbg.win_reg,1,18,"%08X",reg_edi);
+	SetColor(reg_ebp!=oldregs.ebp);mvwprintw (dbg.win_reg,2,18,"%08X",reg_ebp);
+	SetColor(reg_esp!=oldregs.esp);mvwprintw (dbg.win_reg,3,18,"%08X",reg_esp);
+	SetColor(reg_eip!=oldregs.eip);mvwprintw (dbg.win_reg,1,42,"%08X",reg_eip);
 
-	SetColor(SegValue(ds)!=oldsegs[ds].val);oldsegs[ds].val=SegValue(ds);mvwprintw (dbg.win_reg,0,31,"%04X",SegValue(ds));
-	SetColor(SegValue(es)!=oldsegs[es].val);oldsegs[es].val=SegValue(es);mvwprintw (dbg.win_reg,0,41,"%04X",SegValue(es));
-	SetColor(SegValue(fs)!=oldsegs[fs].val);oldsegs[fs].val=SegValue(fs);mvwprintw (dbg.win_reg,0,51,"%04X",SegValue(fs));
-	SetColor(SegValue(gs)!=oldsegs[gs].val);oldsegs[gs].val=SegValue(gs);mvwprintw (dbg.win_reg,0,61,"%04X",SegValue(gs));
-	SetColor(SegValue(ss)!=oldsegs[ss].val);oldsegs[ss].val=SegValue(ss);mvwprintw (dbg.win_reg,0,71,"%04X",SegValue(ss));
-	SetColor(SegValue(cs)!=oldsegs[cs].val);oldsegs[cs].val=SegValue(cs);mvwprintw (dbg.win_reg,1,31,"%04X",SegValue(cs));
+	SetColor(SegValue(ds)!=oldsegs[ds].val);mvwprintw (dbg.win_reg,0,31,"%04X",SegValue(ds));
+	SetColor(SegValue(es)!=oldsegs[es].val);mvwprintw (dbg.win_reg,0,41,"%04X",SegValue(es));
+	SetColor(SegValue(fs)!=oldsegs[fs].val);mvwprintw (dbg.win_reg,0,51,"%04X",SegValue(fs));
+	SetColor(SegValue(gs)!=oldsegs[gs].val);mvwprintw (dbg.win_reg,0,61,"%04X",SegValue(gs));
+	SetColor(SegValue(ss)!=oldsegs[ss].val);mvwprintw (dbg.win_reg,0,71,"%04X",SegValue(ss));
+	SetColor(SegValue(cs)!=oldsegs[cs].val);mvwprintw (dbg.win_reg,1,31,"%04X",SegValue(cs));
+	
+	char x87buf[12] = {};
+	SetColor(F80TestUpdate(FPU_StackIndex(0)));mvwprintw (dbg.win_reg,4,4,"%s", F80ToString(FPU_StackIndex(0), x87buf));
+	SetColor(F80TestUpdate(FPU_StackIndex(4)));mvwprintw (dbg.win_reg,5,4,"%s", F80ToString(FPU_StackIndex(4), x87buf));
+	
+	SetColor(F80TestUpdate(FPU_StackIndex(1)));mvwprintw (dbg.win_reg,4,18,"%s", F80ToString(FPU_StackIndex(1), x87buf));
+	SetColor(F80TestUpdate(FPU_StackIndex(5)));mvwprintw (dbg.win_reg,5,18,"%s", F80ToString(FPU_StackIndex(5), x87buf));
+	
+	SetColor(F80TestUpdate(FPU_StackIndex(2)));mvwprintw (dbg.win_reg,4,32,"%s", F80ToString(FPU_StackIndex(2), x87buf));
+	SetColor(F80TestUpdate(FPU_StackIndex(6)));mvwprintw (dbg.win_reg,5,32,"%s", F80ToString(FPU_StackIndex(6), x87buf));
+	
+	SetColor(F80TestUpdate(FPU_StackIndex(3)));mvwprintw (dbg.win_reg,4,46,"%s", F80ToString(FPU_StackIndex(3), x87buf));
+	SetColor(F80TestUpdate(FPU_StackIndex(7)));mvwprintw (dbg.win_reg,5,46,"%s", F80ToString(FPU_StackIndex(7), x87buf));
 
 	/*Individual flags*/
 	Bitu changed_flags = reg_flags ^ oldflags;
-	oldflags = reg_flags;
 
 	SetColor(changed_flags&FLAG_CF);
 	mvwprintw (dbg.win_reg,1,53,"%01X",GETFLAG(CF) ? 1:0);
@@ -786,45 +1462,117 @@ static void DrawRegisters(void) {
 	mvwprintw (dbg.win_reg,1,77,"%01X",GETFLAG(TF) ? 1:0);
 
 	SetColor(changed_flags&FLAG_IOPL);
-	mvwprintw (dbg.win_reg,2,72,"%01X",GETFLAG(IOPL)>>12);
+	mvwprintw (dbg.win_reg,2,72,"%01X",(unsigned int)(GETFLAG(IOPL)>>12));
 
 
 	SetColor(cpu.cpl ^ oldcpucpl);
-	mvwprintw (dbg.win_reg,2,78,"%01X",cpu.cpl);
-	oldcpucpl=cpu.cpl;
+	mvwprintw (dbg.win_reg,2,78,"%01X",(unsigned int)cpu.cpl);
 
 	if (cpu.pmode) {
 		if (reg_flags & FLAG_VM) mvwprintw(dbg.win_reg,0,76,"VM86");
 		else if (cpu.code.big) mvwprintw(dbg.win_reg,0,76,"Pr32");
 		else mvwprintw(dbg.win_reg,0,76,"Pr16");
-	} else
+		if (paging.enabled) {
+			if (do_pse)
+				mvwprintw(dbg.win_reg,2,60,"PAGEPSE");
+			else
+				mvwprintw(dbg.win_reg,2,60,"PAGE");
+		}
+		else {
+			mvwprintw(dbg.win_reg,2,60,"NOPG");
+		}
+	} else {
 		mvwprintw(dbg.win_reg,0,76,"Real");
+		mvwprintw(dbg.win_reg,2,62,"NOPG");
+	}
 
 	// Selector info, if available
 	if ((cpu.pmode) && curSelectorName[0]) {
 		char out1[200], out2[200];
 		GetDescriptorInfo(curSelectorName,out1,out2);
-		mvwprintw(dbg.win_reg,2,28,out1);
-		mvwprintw(dbg.win_reg,3,28,out2);
+		mvwprintw(dbg.win_reg, 2, 28, "%s", out1);
+		mvwprintw(dbg.win_reg, 3, 28, "%s", out2);
 	}
 
 	wattrset(dbg.win_reg,0);
-	mvwprintw(dbg.win_reg,3,60,"%u       ",cycle_count);
+
+	mvwprintw(dbg.win_reg,3,60,"cc=%-8u ",(unsigned int)cycle_count);
+	if (CPU_IsHLTed()) mvwprintw(dbg.win_reg,3,73,"HLT ");
+	else mvwprintw(dbg.win_reg,3,73,"RUN ");
+
+	mvwprintw(dbg.win_reg,4,60,"pfi=%-6.9f ",(double)PIC_FullIndex());
+
 	wrefresh(dbg.win_reg);
-};
+}
+
+bool DEBUG_IsPagingOutput(void);
+
+static void DrawInput(void) {
+	if (dbg.win_inp == NULL)
+		return;
+
+    if (!debugging) {
+        if (has_colors())
+        {
+        wbkgdset(dbg.win_inp,COLOR_PAIR(PAIR_GREEN_BLACK));
+        wattrset(dbg.win_inp,COLOR_PAIR(PAIR_GREEN_BLACK));
+        }
+
+        mvwprintw(dbg.win_inp,0,0,"%s","(Running)");
+        wclrtoeol(dbg.win_inp);
+    } else if (debug_running) {
+        if (has_colors())
+        {
+        wbkgdset(dbg.win_inp,COLOR_PAIR(PAIR_GREEN_BLACK));
+        wattrset(dbg.win_inp,COLOR_PAIR(PAIR_GREEN_BLACK));
+        }
+
+        mvwprintw(dbg.win_inp,0,0,"%s","(Running/watching)");
+        wclrtoeol(dbg.win_inp);
+    } else if (DEBUG_IsPagingOutput()) {
+        if (has_colors())
+        {
+        wbkgdset(dbg.win_inp,COLOR_PAIR(PAIR_GREEN_BLACK));
+        wattrset(dbg.win_inp,COLOR_PAIR(PAIR_GREEN_BLACK));
+        }
+
+        mvwprintw(dbg.win_inp,0,0,"%s","^ Paged content: Hit ENTER to continue, Q to exit paging");
+        wclrtoeol(dbg.win_inp);
+    } else {
+        //TODO long lines
+        char* dispPtr = codeViewData.inputStr;
+        char* curPtr = &codeViewData.inputStr[codeViewData.inputPos];
+
+        wbkgdset(dbg.win_inp,COLOR_PAIR(PAIR_BLACK_GREY));
+        wattrset(dbg.win_inp,COLOR_PAIR(PAIR_BLACK_GREY));
+        mvwprintw(dbg.win_inp,0,0,"%c-> %s%c",
+                (codeViewData.ovrMode?'O':'I'),dispPtr,(*curPtr?' ':'_'));
+        wclrtoeol(dbg.win_inp); // not correct in pdcurses if full line
+        if (*curPtr) {
+            mvwchgat(dbg.win_inp,0,(int)(curPtr-dispPtr+4),1,A_REVERSE,(PAIR_BLACK_GREY),NULL);
+        } 
+    }
+
+    wattrset(dbg.win_inp,0);
+    wrefresh(dbg.win_inp);
+}
 
 static void DrawCode(void) {
-	bool saveSel;
-	Bit32u disEIP = codeViewData.useEIP;
-	PhysPt start  = GetAddress(codeViewData.useCS,codeViewData.useEIP);
-	char dline[200];Bitu size;Bitu c;
-	static char line20[21] = "                    ";
+	if (dbg.win_main == NULL || dbg.win_code == NULL)
+		return;
 
-	for (int i=0;i<10;i++) {
-		saveSel = false;
+	uint32_t disEIP = codeViewData.useEIP;
+	char dline[200];Bitu size;
+	static char line20[21] = "                    ";
+    int w,h;
+
+    getmaxyx(dbg.win_code,h,w);
+	for (int i=0;i<h;i++) {
+        uint64_t start = GetAddress(codeViewData.useCS,disEIP);
+
+		bool saveSel = false;
 		if (has_colors()) {
 			if ((codeViewData.useCS==SegValue(cs)) && (disEIP == reg_eip)) {
-				wattrset(dbg.win_code,COLOR_PAIR(PAIR_GREEN_BLACK));
 				if (codeViewData.cursorPos==-1) {
 					codeViewData.cursorPos = i; // Set Cursor
 				}
@@ -833,30 +1581,73 @@ static void DrawCode(void) {
 					codeViewData.cursorOfs = disEIP;
 				}
 				saveSel = (i == codeViewData.cursorPos);
-			} else if (i == codeViewData.cursorPos) {
+
+                if (i == codeViewData.cursorPos) {
+                    wbkgdset(dbg.win_code,COLOR_PAIR(PAIR_BLACK_GREEN));
+                    wattrset(dbg.win_code,COLOR_PAIR(PAIR_BLACK_GREEN));
+                }
+                else {
+                    wbkgdset(dbg.win_code,COLOR_PAIR(PAIR_GREEN_BLACK));
+                    wattrset(dbg.win_code,COLOR_PAIR(PAIR_GREEN_BLACK));
+                }
+            } else if (i == codeViewData.cursorPos) {
+                wbkgdset(dbg.win_code,COLOR_PAIR(PAIR_BLACK_GREY));
 				wattrset(dbg.win_code,COLOR_PAIR(PAIR_BLACK_GREY));
 				codeViewData.cursorSeg = codeViewData.useCS;
 				codeViewData.cursorOfs = disEIP;
 				saveSel = true;
 			} else if (CBreakpoint::IsBreakpoint(codeViewData.useCS, disEIP)) {
+                wbkgdset(dbg.win_code,COLOR_PAIR(PAIR_GREY_RED));
 				wattrset(dbg.win_code,COLOR_PAIR(PAIR_GREY_RED));
 			} else {
-				wattrset(dbg.win_code,0);
+                wbkgdset(dbg.win_code,0);
+                wattrset(dbg.win_code,0);
 			}
 		}
 
 
-		Bitu drawsize=size=DasmI386(dline, start, disEIP, cpu.code.big);
 		bool toolarge = false;
-		mvwprintw(dbg.win_code,i,0,"%04X:%04X  ",codeViewData.useCS,disEIP);
+        bool no_bytes = false;
+		Bitu drawsize;
 
-		if (drawsize>10) { toolarge = true; drawsize = 9; };
-		for (c=0;c<drawsize;c++) {
-			Bit8u value;
-			if (mem_readb_checked(start+c,&value)) value=0;
-			wprintw(dbg.win_code,"%02X",value);
-		}
-		if (toolarge) { waddstr(dbg.win_code,".."); drawsize++; };
+        if (start != mem_no_address) {
+            Descriptor desc;
+
+            if (cpu.gdt.GetDescriptor(codeViewData.useCS, desc))
+                drawsize=size=DasmI386(dline, (PhysPt)start, disEIP, desc.saved.seg.big);
+            else
+                drawsize=size=DasmI386(dline, (PhysPt)start, disEIP, cpu.code.big);
+        }
+        else {
+            drawsize=size=1;
+            dline[0]=0;
+        }
+		AnnotateDirectBranch(dline, sizeof(dline));
+		mvwprintw(dbg.win_code,i,0,"%04X:%08X ",codeViewData.useCS,disEIP);
+
+		if (drawsize>10) { toolarge = true; drawsize = 9; }
+ 
+        if (start != mem_no_address) {
+            for (Bitu c=0;c<drawsize;c++) {
+                uint8_t value;
+                if (!mem_readb_checked((PhysPt)(start+c),&value)) {
+                    wattrset (dbg.win_code,0);
+                    wprintw(dbg.win_code,"%02X",value);
+                }
+                else {
+                    no_bytes = true;
+                    wattrset (dbg.win_code, COLOR_PAIR(PAIR_BYELLOW_BLACK));
+                    wprintw(dbg.win_code,"pf");
+                }
+            }
+        }
+        else {
+            wattrset (dbg.win_code, COLOR_PAIR(PAIR_BYELLOW_BLACK));
+            wprintw(dbg.win_code,"na");
+        }
+
+        wattrset (dbg.win_code,0);
+        if (toolarge) { waddstr(dbg.win_code,".."); drawsize++; }
 		// Spacepad up to 20 characters
 		if(drawsize && (drawsize < 11)) {
 			line20[20 - drawsize*2] = 0;
@@ -866,11 +1657,15 @@ static void DrawCode(void) {
 
 		char empty_res[] = { 0 };
 		char* res = empty_res;
-		if (showExtend) res = AnalyzeInstruction(dline, saveSel);
+        wattrset (dbg.win_code,0);
+        if (showExtend) res = AnalyzeInstruction(dline, saveSel);
 		// Spacepad it up to 28 characters
+        if (no_bytes) dline[0] = 0;
 		size_t dline_len = strlen(dline);
-		if (dline_len < 28) memset(dline + dline_len, ' ',28 - dline_len);
-		dline[28] = 0;
+        if (dline_len < 28) {
+            memset(dline + dline_len, ' ', 28 - dline_len);
+            dline[28] = 0;
+        }
 		waddstr(dbg.win_code,dline);
 		// Spacepad it up to 20 characters
 		size_t res_len = strlen(res);
@@ -881,35 +1676,83 @@ static void DrawCode(void) {
 			line20[20-res_len] = ' ';
 		} else 	waddstr(dbg.win_code,line20);
 
-		start+=size;
-		disEIP+=size;
+        wclrtoeol(dbg.win_code);
 
-		if (i==0) codeViewData.firstInstSize = size;
+        disEIP+=(uint32_t)size;
+
+		if (i==0) codeViewData.firstInstSize = (uint16_t)size;
 		if (i==4) codeViewData.useEIPmid	 = disEIP;
 	}
 
 	codeViewData.useEIPlast = disEIP;
 
-	wattrset(dbg.win_code,0);
-	if (!debugging) {
-		if (has_colors()) wattrset(dbg.win_code,COLOR_PAIR(PAIR_GREEN_BLACK));
-		mvwprintw(dbg.win_code,10,0,"%s","(Running)");
-		wclrtoeol(dbg.win_code);
-	} else {
-		//TODO long lines
-		char* dispPtr = codeViewData.inputStr;
-		char* curPtr = &codeViewData.inputStr[codeViewData.inputPos];
-		mvwprintw(dbg.win_code,10,0,"%c-> %s%c",
-			(codeViewData.ovrMode?'O':'I'),dispPtr,(*curPtr?' ':'_'));
-		wclrtoeol(dbg.win_code); // not correct in pdcurses if full line
-		mvwchgat(dbg.win_code,10,0,3,0,(PAIR_BLACK_GREY),NULL);
-		if (*curPtr) {
-			mvwchgat(dbg.win_code,10,(curPtr-dispPtr+4),1,0,(PAIR_BLACK_GREY),NULL);
- 		}
-	}
-
-	wattrset(dbg.win_code,0);
 	wrefresh(dbg.win_code);
+}
+
+void getcodetext(std::string &text) {
+	text = "";
+	uint32_t disEIP = reg_eip;
+	char dline[200],tmp[200];Bitu size;
+	static char line15[16] = "               ";
+
+	for (int i=0;i<0x400;i++) {
+        uint64_t start = GetAddress(SegValue(cs),disEIP);
+        bool no_bytes = false;
+		Bitu drawsize;
+        if (start != mem_no_address)
+            drawsize=size=DasmI386(dline, (PhysPt)start, disEIP, cpu.code.big);
+        else {
+            drawsize=size=1;
+            dline[0]=0;
+        }
+		sprintf(tmp,"%04X:%08X ",SegValue(cs),disEIP);
+        text += tmp;
+		if (drawsize>10) drawsize = 9;
+        if (start != mem_no_address) {
+            for (Bitu c=0;c<drawsize;c++) {
+                uint8_t value;
+                if (!mem_readb_checked((PhysPt)(start+c),&value)) {
+                    sprintf(tmp,"%02X",value);
+                    text += tmp;
+                } else {
+                    no_bytes = true;
+                    text += "pf";
+                }
+            }
+        }
+        else
+            text += "na";
+
+		// Spacepad up to 15 characters
+		if(drawsize && (drawsize < 11)) {
+			line15[15 - drawsize*2] = 0;
+            text += line15;
+			line15[15 - drawsize*2] = ' ';
+		} else
+            text += line15;
+
+		char empty_res[] = { 0 };
+		char* res = empty_res;
+        if (showExtend) res = AnalyzeInstruction(dline, false);
+		// Spacepad it up to 23 characters
+        if (no_bytes) dline[0] = 0;
+		size_t dline_len = strlen(dline);
+        if (dline_len < 23) {
+            memset(dline + dline_len, ' ', 23 - dline_len);
+            dline[23] = 0;
+        }
+        text += dline;
+		// Spacepad it up to 15 characters
+		size_t res_len = strlen(res);
+		if(res_len && (res_len < 16)) {
+            text += res;
+			line15[15-res_len] = 0;
+            text += line15;
+			line15[15-res_len] = ' ';
+		} else
+            text += line15;
+        disEIP+=(uint32_t)size;
+	}
 }
 
 static void SetCodeWinStart()
@@ -924,100 +1767,437 @@ static void SetCodeWinStart()
 		codeViewData.useEIP	= reg_eip;
 	}
 	codeViewData.cursorPos = -1;	// Recalc Cursor position
-};
+}
+
+void DEBUG_CheckCSIP() {
+    SetCodeWinStart();
+}
 
 /********************/
 /*    User input    */
 /********************/
 
-Bit32u GetHexValue(char* str, char*& hex)
+void SkipSpace(char*& hex) {
+    while (*hex == ' ') hex++;
+}
+
+extern uint32_t cpu_sep_eip;
+
+uint32_t GetHexValue(char* const str, char* &hex,bool *parsed,int exprge)
 {
-	Bit32u	value = 0;
-	Bit32u regval = 0;
-	hex = str;
-	while (*hex == ' ') hex++;
-	if (strncmp(hex,"EAX",3) == 0) { hex+=3; regval = reg_eax; } else
-	if (strncmp(hex,"EBX",3) == 0) { hex+=3; regval = reg_ebx; } else
-	if (strncmp(hex,"ECX",3) == 0) { hex+=3; regval = reg_ecx; } else
-	if (strncmp(hex,"EDX",3) == 0) { hex+=3; regval = reg_edx; } else
-	if (strncmp(hex,"ESI",3) == 0) { hex+=3; regval = reg_esi; } else
-	if (strncmp(hex,"EDI",3) == 0) { hex+=3; regval = reg_edi; } else
-	if (strncmp(hex,"EBP",3) == 0) { hex+=3; regval = reg_ebp; } else
-	if (strncmp(hex,"ESP",3) == 0) { hex+=3; regval = reg_esp; } else
-	if (strncmp(hex,"EIP",3) == 0) { hex+=3; regval = reg_eip; } else
-	if (strncmp(hex,"AX",2) == 0)  { hex+=2; regval = reg_ax; } else
-	if (strncmp(hex,"BX",2) == 0)  { hex+=2; regval = reg_bx; } else
-	if (strncmp(hex,"CX",2) == 0)  { hex+=2; regval = reg_cx; } else
-	if (strncmp(hex,"DX",2) == 0)  { hex+=2; regval = reg_dx; } else
-	if (strncmp(hex,"SI",2) == 0)  { hex+=2; regval = reg_si; } else
-	if (strncmp(hex,"DI",2) == 0)  { hex+=2; regval = reg_di; } else
-	if (strncmp(hex,"BP",2) == 0)  { hex+=2; regval = reg_bp; } else
-	if (strncmp(hex,"SP",2) == 0)  { hex+=2; regval = reg_sp; } else
-	if (strncmp(hex,"IP",2) == 0)  { hex+=2; regval = reg_ip; } else
-	if (strncmp(hex,"CS",2) == 0)  { hex+=2; regval = SegValue(cs); } else
-	if (strncmp(hex,"DS",2) == 0)  { hex+=2; regval = SegValue(ds); } else
-	if (strncmp(hex,"ES",2) == 0)  { hex+=2; regval = SegValue(es); } else
-	if (strncmp(hex,"FS",2) == 0)  { hex+=2; regval = SegValue(fs); } else
-	if (strncmp(hex,"GS",2) == 0)  { hex+=2; regval = SegValue(gs); } else
-	if (strncmp(hex,"SS",2) == 0)  { hex+=2; regval = SegValue(ss); };
+    uint32_t regval = 0;
+    hex = str;
+    while (*hex == ' ') hex++;
 
-	while (*hex) {
-		if      ((*hex >= '0') && (*hex <= '9')) value = (value<<4) + *hex - '0';
-		else if ((*hex >= 'A') && (*hex <= 'F')) value = (value<<4) + *hex - 'A' + 10;
-		else {
-			if (*hex == '+') {hex++;return regval + value + GetHexValue(hex,hex); } else
-			if (*hex == '-') {hex++;return regval + value - GetHexValue(hex,hex); }
-			else break; // No valid char
-		}
-		hex++;
-	};
-	return regval + value;
-};
+    std::string something;
+    bool hexnumber = true;
+    bool quoted = false;
+    char *start;
 
-bool ChangeRegister(char* str)
+    if (parsed) *parsed = 1;
+
+    // parenthesis handling (expr)
+    if (*hex == '(') {
+        bool myparsed = false;
+
+        hex++;
+        regval = GetHexValue(hex,hex,&myparsed);
+        if (!myparsed) return 0;
+
+        while (*hex == ' ') hex++;
+        if (*hex != ')') { // syntax error
+                if (parsed) *parsed = 0;
+                return 0;
+        }
+        hex++; /* then skip the ) */
+    }
+    else {
+        // In this code base, scan the string for alphanumeric characters, store the string,
+        // THEN process for identifiers. This is to make sure "DFE" is not confused with
+        // the DF flag, for example.
+        if (*hex == '\"') {
+            quoted = true;
+            start = ++hex; /* start = first char after quote */
+            while (*hex != 0 && *hex != '\"') {
+                if (!isxdigit(*hex)) hexnumber = false;
+                hex++;
+            }
+            something = std::string(start,(size_t)(hex-start));
+            if (*hex == '\"') hex++;
+        }
+        else {
+            start = hex;
+            while (isalpha(*hex) || isdigit(*hex) || *hex == '_') {
+                if (!isxdigit(*hex)) hexnumber = false;
+                hex++;
+            }
+            something = std::string(start,(size_t)(hex-start));
+        }
+
+        // "" is not valid
+        if (something.empty()) { if (parsed) *parsed = 0; return 0; }
+
+        // The user can enclose a value in double quotations to enter hex values that
+        // would collide with a flag name (AC, AF, CF, and DF).
+        if (!quoted) {
+                 if (something == "EFLAGS") { regval = (uint32_t)reg_flags; }
+            else if (something == "FLAGS") { regval = (uint32_t)reg_flags; }
+            else if (something == "IOPL") { regval = (reg_flags & FLAG_IOPL) >> 12u; }
+            else if (something == "CR0") { regval = (uint32_t)cpu.cr0; }
+            else if (something == "CR2") { regval = (uint32_t)paging.cr2; }
+            else if (something == "CR3") { regval = (uint32_t)paging.cr3; }
+            else if (something == "CR4") { regval = (uint32_t)cpu.cr4; }
+            else if (something == "SYSENTER") { regval = (uint32_t)cpu_sep_eip; }
+            else if (something == "EAX") { regval = reg_eax; }
+            else if (something == "EBX") { regval = reg_ebx; }
+            else if (something == "ECX") { regval = reg_ecx; }
+            else if (something == "EDX") { regval = reg_edx; }
+            else if (something == "ESI") { regval = reg_esi; }
+            else if (something == "EDI") { regval = reg_edi; }
+            else if (something == "EBP") { regval = reg_ebp; }
+            else if (something == "ESP") { regval = reg_esp; }
+            else if (something == "EIP") { regval = reg_eip; }
+            else if (something == "AX") { regval = reg_ax; }
+            else if (something == "BX") { regval = reg_bx; }
+            else if (something == "CX") { regval = reg_cx; }
+            else if (something == "DX") { regval = reg_dx; }
+            else if (something == "SI") { regval = reg_si; }
+            else if (something == "DI") { regval = reg_di; }
+            else if (something == "BP") { regval = reg_bp; }
+            else if (something == "SP") { regval = reg_sp; }
+            else if (something == "IP") { regval = reg_ip; }
+            else if (something == "AL") { regval = reg_al; }
+            else if (something == "BL") { regval = reg_bl; }
+            else if (something == "CL") { regval = reg_cl; }
+            else if (something == "DL") { regval = reg_dl; }
+            else if (something == "AH") { regval = reg_ah; }
+            else if (something == "BH") { regval = reg_bh; }
+            else if (something == "CH") { regval = reg_ch; }
+            else if (something == "DH") { regval = reg_dh; }
+            else if (something == "CS") { regval = SegValue(cs); }
+            else if (something == "DS") { regval = SegValue(ds); }
+            else if (something == "ES") { regval = SegValue(es); }
+            else if (something == "FS") { regval = SegValue(fs); }
+            else if (something == "GS") { regval = SegValue(gs); }
+            else if (something == "SS") { regval = SegValue(ss); }
+            else if (something == "AC") { regval = GETFLAG(AC); }
+            else if (something == "AF") { regval = GETFLAG(AF); }
+            else if (something == "CF") { regval = GETFLAG(CF); }
+            else if (something == "DF") { regval = GETFLAG(DF); }
+            else if (something == "ID") { regval = GETFLAG(ID); }
+            else if (something == "IF") { regval = GETFLAG(IF); }
+            else if (something == "NT") { regval = GETFLAG(NT); }
+            else if (something == "OF") { regval = GETFLAG(OF); }
+            else if (something == "PF") { regval = GETFLAG(PF); }
+            else if (something == "SF") { regval = GETFLAG(SF); }
+            else if (something == "TF") { regval = GETFLAG(TF); }
+            else if (something == "VM") { regval = GETFLAG(VM); }
+            else if (something == "ZF") { regval = GETFLAG(ZF); }
+
+            else if (something == "DTASEG") { regval = (!dos_kernel_disabled) ? (dos.dta() >> 16u)    : 0; }
+            else if (something == "DTAOFF") { regval = (!dos_kernel_disabled) ? (dos.dta() & 0xFFFFu) : 0; }
+            else if (something == "PSPSEG") { regval = (!dos_kernel_disabled) ?  dos.psp()            : 0; }
+            else if (CDebugVar* variable = CDebugVar::FindVar(something)) { regval = variable->GetAdr(); }
+            else if (hexnumber) { regval = (uint32_t)strtoul(something.c_str(),NULL,16/*hexadecimal*/); }
+            else { if (parsed) *parsed = 0; return 0; }
+        }
+        /* quoted */
+        else if (hexnumber) { regval = (uint32_t)strtoul(something.c_str(),NULL,16/*hexadecimal*/); }
+        else { if (parsed) *parsed = 0; return 0; }
+    }
+
+    /* support simple add/subtract expressions */
+    while (*hex != 0) {
+        char* beforespace = hex;
+        while (*hex == ' ') hex++;
+
+        if (*hex == '+') {
+            if (exprge >= EXPR_ADDSUB) break; /* if order of operations says we're handling something higher precedence, stop now */
+            hex++;
+            regval += GetHexValue(hex, hex, parsed, EXPR_ADDSUB);
+        }
+        else if (*hex == '-') {
+            if (exprge >= EXPR_ADDSUB) break; /* if order of operations says we're handling something higher precedence, stop now */
+            hex++;
+            regval -= GetHexValue(hex, hex, parsed, EXPR_ADDSUB);
+        }
+	else if (*hex == '*') {
+            if (exprge >= EXPR_MULDIV) break; /* if order of operations says we're handling something higher precedence, stop now */
+            hex++;
+            regval *= GetHexValue(hex, hex, parsed, EXPR_MULDIV);
+        }
+        else if (*hex == '/') {
+            if (exprge >= EXPR_MULDIV) break; /* if order of operations says we're handling something higher precedence, stop now */
+            hex++;
+            uint32_t r = GetHexValue(hex, hex, parsed, EXPR_MULDIV); /* whoah now, check for zero! */
+            if (r != 0) regval /= r;
+            else regval = 0;
+        }
+        else if (*hex == '%') {
+            if (exprge >= EXPR_MULDIV) break; /* if order of operations says we're handling something higher precedence, stop now */
+            hex++;
+            uint32_t r = GetHexValue(hex, hex, parsed, EXPR_MULDIV); /* whoah now, check for zero! */
+            if (r != 0) regval %= r;
+            else regval = 0;
+        }
+        else if (*hex == '&') {
+            if (exprge >= EXPR_AND) break; /* if order of operations says we're handling something higher precedence, stop now */
+            hex++;
+            regval &= GetHexValue(hex, hex, parsed, EXPR_AND);
+        }
+        else if (*hex == '^') {
+            if (exprge >= EXPR_XOR) break; /* if order of operations says we're handling something higher precedence, stop now */
+            hex++;
+            regval ^= GetHexValue(hex, hex, parsed, EXPR_XOR);
+        }
+        else if (*hex == '|') {
+            if (exprge >= EXPR_OR) break; /* if order of operations says we're handling something higher precedence, stop now */
+            hex++;
+            regval |= GetHexValue(hex, hex, parsed, EXPR_OR);
+        }
+        else if (hex[0] == '<' && hex[1] == '<') {
+            if (exprge >= EXPR_BITSHIFT) break; /* if order of operations says we're handling something higher precedence, stop now */
+            hex += 2;
+            uint32_t r = GetHexValue(hex, hex, parsed, EXPR_BITSHIFT);
+            if (r < 32) regval <<= r;
+            else regval = 0;
+        }
+        else if (hex[0] == '>' && hex[1] == '>') {
+            if (exprge >= EXPR_BITSHIFT) break; /* if order of operations says we're handling something higher precedence, stop now */
+            hex += 2;
+            uint32_t r = GetHexValue(hex, hex, parsed, EXPR_BITSHIFT);
+            if (r < 32) regval >>= r;
+            else regval = 0;
+        }
+        else {
+            hex = beforespace; // Rewind to avoid consuming trailing spaces
+            break; // No valid char
+        }
+    }
+
+    return regval;
+}
+
+bool ChangeRegister(char* const str)
 {
 	char* hex = str;
-	while (*hex==' ') hex++;
-	if (strncmp(hex,"EAX",3) == 0) { hex+=3; reg_eax = GetHexValue(hex,hex); } else
-	if (strncmp(hex,"EBX",3) == 0) { hex+=3; reg_ebx = GetHexValue(hex,hex); } else
-	if (strncmp(hex,"ECX",3) == 0) { hex+=3; reg_ecx = GetHexValue(hex,hex); } else
-	if (strncmp(hex,"EDX",3) == 0) { hex+=3; reg_edx = GetHexValue(hex,hex); } else
-	if (strncmp(hex,"ESI",3) == 0) { hex+=3; reg_esi = GetHexValue(hex,hex); } else
-	if (strncmp(hex,"EDI",3) == 0) { hex+=3; reg_edi = GetHexValue(hex,hex); } else
-	if (strncmp(hex,"EBP",3) == 0) { hex+=3; reg_ebp = GetHexValue(hex,hex); } else
-	if (strncmp(hex,"ESP",3) == 0) { hex+=3; reg_esp = GetHexValue(hex,hex); } else
-	if (strncmp(hex,"EIP",3) == 0) { hex+=3; reg_eip = GetHexValue(hex,hex); } else
-	if (strncmp(hex,"AX",2) == 0)  { hex+=2; reg_ax = (Bit16u)GetHexValue(hex,hex); } else
-	if (strncmp(hex,"BX",2) == 0)  { hex+=2; reg_bx = (Bit16u)GetHexValue(hex,hex); } else
-	if (strncmp(hex,"CX",2) == 0)  { hex+=2; reg_cx = (Bit16u)GetHexValue(hex,hex); } else
-	if (strncmp(hex,"DX",2) == 0)  { hex+=2; reg_dx = (Bit16u)GetHexValue(hex,hex); } else
-	if (strncmp(hex,"SI",2) == 0)  { hex+=2; reg_si = (Bit16u)GetHexValue(hex,hex); } else
-	if (strncmp(hex,"DI",2) == 0)  { hex+=2; reg_di = (Bit16u)GetHexValue(hex,hex); } else
-	if (strncmp(hex,"BP",2) == 0)  { hex+=2; reg_bp = (Bit16u)GetHexValue(hex,hex); } else
-	if (strncmp(hex,"SP",2) == 0)  { hex+=2; reg_sp = (Bit16u)GetHexValue(hex,hex); } else
-	if (strncmp(hex,"IP",2) == 0)  { hex+=2; reg_ip = (Bit16u)GetHexValue(hex,hex); } else
-	if (strncmp(hex,"CS",2) == 0)  { hex+=2; SegSet16(cs,(Bit16u)GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"DS",2) == 0)  { hex+=2; SegSet16(ds,(Bit16u)GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"ES",2) == 0)  { hex+=2; SegSet16(es,(Bit16u)GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"FS",2) == 0)  { hex+=2; SegSet16(fs,(Bit16u)GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"GS",2) == 0)  { hex+=2; SegSet16(gs,(Bit16u)GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"SS",2) == 0)  { hex+=2; SegSet16(ss,(Bit16u)GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"AF",2) == 0)  { hex+=2; SETFLAGBIT(AF,GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"CF",2) == 0)  { hex+=2; SETFLAGBIT(CF,GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"DF",2) == 0)  { hex+=2; SETFLAGBIT(DF,GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"IF",2) == 0)  { hex+=2; SETFLAGBIT(IF,GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"OF",2) == 0)  { hex+=2; SETFLAGBIT(OF,GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"ZF",2) == 0)  { hex+=2; SETFLAGBIT(ZF,GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"PF",2) == 0)  { hex+=2; SETFLAGBIT(PF,GetHexValue(hex,hex)); } else
-	if (strncmp(hex,"SF",2) == 0)  { hex+=2; SETFLAGBIT(SF,GetHexValue(hex,hex)); } else
-	{ return false; };
+
+    while (*hex) {
+    	while (*hex==' ') hex++;
+
+    	if (strstr(hex,"EFLAGS")==hex) { hex+=6; CPU_SetFlags(GetHexValue(hex,hex),FMASK_ALL); } else
+    	if (strstr(hex,"FLAGS")==hex) { hex+=5; CPU_SetFlags(GetHexValue(hex,hex),FMASK_ALL & 0xFFFFu); } else
+
+        //             "IOPL"
+
+    	if (strncmp(hex,"EAX",3) == 0) { hex+=3; reg_eax = GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"EBX",3) == 0) { hex+=3; reg_ebx = GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"ECX",3) == 0) { hex+=3; reg_ecx = GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"EDX",3) == 0) { hex+=3; reg_edx = GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"ESI",3) == 0) { hex+=3; reg_esi = GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"EDI",3) == 0) { hex+=3; reg_edi = GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"EBP",3) == 0) { hex+=3; reg_ebp = GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"ESP",3) == 0) { hex+=3; reg_esp = GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"EIP",3) == 0) { hex+=3; reg_eip = GetHexValue(hex,hex); } else
+
+    	if (strncmp(hex,"AX",2) == 0) { hex+=2; reg_ax = (uint16_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"BX",2) == 0) { hex+=2; reg_bx = (uint16_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"CX",2) == 0) { hex+=2; reg_cx = (uint16_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"DX",2) == 0) { hex+=2; reg_dx = (uint16_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"SI",2) == 0) { hex+=2; reg_si = (uint16_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"DI",2) == 0) { hex+=2; reg_di = (uint16_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"BP",2) == 0) { hex+=2; reg_bp = (uint16_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"SP",2) == 0) { hex+=2; reg_sp = (uint16_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"IP",2) == 0) { hex+=2; reg_ip = (uint16_t)GetHexValue(hex,hex); } else
+
+	    if (strncmp(hex,"AL",2) == 0) { hex+=2; reg_al = (uint8_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"BL",2) == 0) { hex+=2; reg_bl = (uint8_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"CL",2) == 0) { hex+=2; reg_cl = (uint8_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"DL",2) == 0) { hex+=2; reg_dl = (uint8_t)GetHexValue(hex,hex); } else
+
+    	if (strncmp(hex,"AH",2) == 0) { hex+=2; reg_ah = (uint8_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"BH",2) == 0) { hex+=2; reg_bh = (uint8_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"CH",2) == 0) { hex+=2; reg_ch = (uint8_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"DH",2) == 0) { hex+=2; reg_dh = (uint8_t)GetHexValue(hex,hex); } else
+
+    	if (strncmp(hex,"CS",2) == 0) { hex+=2; SegSet16(cs,(uint16_t)GetHexValue(hex,hex)); } else
+    	if (strncmp(hex,"DS",2) == 0) { hex+=2; SegSet16(ds,(uint16_t)GetHexValue(hex,hex)); } else
+    	if (strncmp(hex,"ES",2) == 0) { hex+=2; SegSet16(es,(uint16_t)GetHexValue(hex,hex)); } else
+    	if (strncmp(hex,"FS",2) == 0) { hex+=2; SegSet16(fs,(uint16_t)GetHexValue(hex,hex)); } else
+    	if (strncmp(hex,"GS",2) == 0) { hex+=2; SegSet16(gs,(uint16_t)GetHexValue(hex,hex)); } else
+    	if (strncmp(hex,"SS",2) == 0) { hex+=2; SegSet16(ss,(uint16_t)GetHexValue(hex,hex)); } else
+
+        if (strncmp(hex,"AC",2) == 0) { hex+=2; SETFLAGBIT(AC,GetHexValue(hex,hex)); } else
+        if (strncmp(hex,"AF",2) == 0) { hex+=2; SETFLAGBIT(AF,GetHexValue(hex,hex)); } else
+    	if (strncmp(hex,"CF",2) == 0) { hex+=2; SETFLAGBIT(CF,GetHexValue(hex,hex)); } else
+    	if (strncmp(hex,"DF",2) == 0) { hex+=2; SETFLAGBIT(DF,GetHexValue(hex,hex)); } else
+    	if (strncmp(hex,"ID",2) == 0) { hex+=2; SETFLAGBIT(ID,GetHexValue(hex,hex)); } else
+    	if (strncmp(hex,"IF",2) == 0) { hex+=2; SETFLAGBIT(IF,GetHexValue(hex,hex)); } else
+        //             "NT"
+    	if (strncmp(hex,"OF",2) == 0) { hex+=2; SETFLAGBIT(OF,GetHexValue(hex,hex)); } else
+    	if (strncmp(hex,"PF",2) == 0) { hex+=2; SETFLAGBIT(PF,GetHexValue(hex,hex)); } else
+    	if (strncmp(hex,"SF",2) == 0) { hex+=2; SETFLAGBIT(SF,GetHexValue(hex,hex)); } else
+    	if (strncmp(hex,"TF",2) == 0) { hex+=2; SETFLAGBIT(TF,GetHexValue(hex,hex)); } else
+        //             "VM"
+	    if (strncmp(hex,"ZF",2) == 0) { hex+=2; SETFLAGBIT(ZF,GetHexValue(hex,hex)); } else
+    	{ return false; }
+    }
+
 	return true;
-};
+}
+
+void DEBUG_PrintMMX(int which,char format) {
+    char tmp[256],*w=tmp;
+
+    if (which < 0 || which > 7) return;
+
+    MMX_reg &mmx = *reg_mmx[which];
+
+    w += sprintf(w,"mm%d(%c): H->L ",which,format); /* let the user know we're printing from little endian order highest to lowest */
+    if (format == 'B') {
+        w += sprintf(w,"%02x|%02x|%02x|%02x|%02x|%02x|%02x|%02x",
+            mmx.ub.b7,mmx.ub.b6,mmx.ub.b5,mmx.ub.b4,
+            mmx.ub.b3,mmx.ub.b2,mmx.ub.b1,mmx.ub.b0);
+    }
+    else if (format == 'W') {
+        w += sprintf(w,"%04x|%04x|%04x|%04x",
+            mmx.uw.w3,mmx.uw.w2,mmx.uw.w1,mmx.uw.w0);
+    }
+    else if (format == 'D') {
+        w += sprintf(w,"%08lx|%08lx",
+            (unsigned long)mmx.ud.d1,(unsigned long)mmx.ud.d0);
+    }
+    else if (format == 'S') {
+        w += sprintf(w,"%.20f|%.20f",
+            mmx.f32.f1.v,mmx.f32.f0.v);
+    }
+    else { /* 'Q' */
+        w += sprintf(w,"%08lx%08lx",
+            (unsigned long)mmx.ud.d1,(unsigned long)mmx.ud.d0); /* little endian combine to print 64-bit hex */
+    }
+
+    assert(w < (tmp+sizeof(tmp)));
+    DEBUG_ShowMsg("%s", tmp);
+}
+
+void DEBUG_PrintSSE(int which,char format) {
+    char tmp[1024],*w=tmp;
+
+    if (which < 0 || which > 7) return;
+
+    XMM_Reg &xmm = fpu.xmmreg[which];
+
+    w += sprintf(w,"xmm%d(%c): H->L ",which,format); /* let the user know we're printing from little endian order highest to lowest */
+    if (format == 'B') {
+        for (int i=15;i >= 0;i--) {
+            w += sprintf(w,"%02x",xmm.u8[(unsigned int)i]);
+            if (i != 0) *w++ = '|';
+        }
+    }
+    else if (format == 'W') {
+        for (int i=7;i >= 0;i--) {
+            w += sprintf(w,"%04x",xmm.u16[(unsigned int)i]);
+            if (i != 0) *w++ = '|';
+        }
+    }
+    else if (format == 'D') {
+        for (int i=3;i >= 0;i--) {
+            w += sprintf(w,"%08lx",(unsigned long)xmm.u32[(unsigned int)i]);
+            if (i != 0) *w++ = '|';
+        }
+    }
+    else if (format == 'Q') {
+        for (int i=3;i >= 0;i--) { /* rather than fight with printf() differences between MSVC++ and glibc just print 32-bit values anyway */
+            w += sprintf(w,"%08lx",(unsigned long)xmm.u32[(unsigned int)i]);
+            if ((i&1u) == 0 && i != 0) *w++ = '|';
+        }
+    }
+    else if (format == 'S') {
+        for (int i=3;i >= 0;i--) {
+            w += sprintf(w,"%.20f",xmm.f32[(unsigned int)i].v);
+            if (i != 0) *w++ = '|';
+        }
+    }
+    else if (format == 'F') {
+        for (int i=1;i >= 0;i--) {
+            w += sprintf(w,"%.30f",xmm.f64[(unsigned int)i].v);
+            if (i != 0) *w++ = '|';
+        }
+    }
+    else { /* 'X' */
+        for (int i=3;i >= 0;i--) { /* rather than fight with printf() differences between MSVC++ and glibc just print 32-bit values anyway */
+            w += sprintf(w,"%08lx",(unsigned long)xmm.u32[(unsigned int)i]);
+        }
+    }
+
+    assert(w < (tmp+sizeof(tmp)));
+    DEBUG_ShowMsg("%s", tmp);
+}
+
+void DEBUG_GUI_Rebuild(void);
+void DBGUI_NextWindowIfActiveHidden(void);
+
+void DEBUG_BeginPagedContent(void);
+void DEBUG_EndPagedContent(void);
+
+std::string pc98_egc_shift_debug_status(void);
+
+static void LogFPUInfo(void);
+
+bool lookslikefloat(char* str) {
+    if (*str == 0) return false;
+
+    if (*str == '-') str++;
+    while (!(*str == 0 || *str == ' ' || *str == ',' || *str == '.')) {
+        if (!isdigit(*str)) return false;
+        str++;
+    }
+
+    if (*str != '.') return false;
+    str++;
+
+    while (!(*str == 0 || *str == ' ' || *str == ',')) {
+        if (!isdigit(*str)) return false;
+        str++;
+    }
+
+    return true;
+}
+
+void AddBPINT3(void) {
+	CBreakpoint::AddIntBreakpoint(3,BPINT_ALL,BPINT_ALL,false);
+	CBreakpoint::ActivateBreakpoints();
+}
+
+void VGA_DumpFontRamBIN(const char *filename);
+void VGA_DumpFontRamBMP(const char *filename);
+int32_t DEBUG_Run(int32_t amount,bool quickexit);
+
+static bool ParseMemoryDumpArguments(char *&found, uint16_t &seg, uint32_t &ofs, uint32_t &num) {
+	bool parsed = false;
+	uint32_t segment = GetHexValue(found,found,&parsed);
+	if (!parsed || segment > 0xffffu) return false;
+	seg = (uint16_t)segment;
+
+	SkipSpace(found);
+	if (*found != ':') return false;
+	found++;
+
+	ofs = GetHexValue(found,found,&parsed);
+	if (!parsed || *found != ' ') return false;
+	SkipSpace(found);
+
+	num = GetHexValue(found,found,&parsed);
+	if (!parsed || (*found != '\0' && *found != ' ')) return false;
+	SkipSpace(found);
+	return true;
+}
 
 bool ParseCommand(char* str) {
-	char* found = str;
-	for(char* idx = found;*idx != 0; idx++)
-		*idx = toupper(*idx);
+    std::string copy_str = str;
+    for (auto &c : copy_str) c = toupper(c);
+    copy_str += '\0'; /* paranoid */
+	char* found = &(copy_str[0]); /* cannot use std::string c_str(), that is const char* */
 
 	found = trim(found);
 	string s_found(found);
@@ -1029,138 +2209,649 @@ bool ParseCommand(char* str) {
 	(s_found.erase)(0,next);
 	found = const_cast<char*>(s_found.c_str());
 
+    if (command == "QUIT") {
+        void DoKillSwitch(void);
+        DoKillSwitch();
+        return true;
+    }
+
+    if (command == "MOVEWINDN") { // MOVE WINDOW DOWN (by swapping)
+        int order1 = dbg.win_find_order((int)dbg.active_win);
+        int order2 = dbg.win_next_by_order(order1);
+
+        if (order1 >= 0 && order2 >= 0 && order1 < order2) {
+            dbg.swap_order(order1,order2);
+            DEBUG_GUI_Rebuild();
+            DBGUI_NextWindowIfActiveHidden();
+        }
+
+        return true;
+    }
+
+    if (command == "MOVEWINUP") { // MOVE WINDOW UP (by swapping)
+        int order1 = dbg.win_find_order((int)dbg.active_win);
+        int order2 = dbg.win_prev_by_order(order1);
+
+        if (order1 >= 0 && order2 >= 0 && order1 > order2) {
+            dbg.swap_order(order1,order2);
+            DEBUG_GUI_Rebuild();
+            DBGUI_NextWindowIfActiveHidden();
+        }
+
+        return true;
+    }
+
+    if (command == "SHOWWIN") { // SHOW WINDOW <name>
+        int win = dbg.name_to_win(found);
+        if (win >= 0) {
+            dbg.win_vis[win] = true;
+
+            DEBUG_GUI_Rebuild();
+            DBGUI_NextWindowIfActiveHidden();
+            return true;
+        }
+        else {
+            LOG_MSG("No such window '%s'. Windows are: %s",found,dbg.windowlist_by_name().c_str());
+            return false;
+        }
+    }
+
+    if (command == "HIDEWIN") { // HIDE WINDOW <name>
+        int win = dbg.name_to_win(found);
+        if (win >= 0) {
+            dbg.win_vis[win] = false;
+
+            DEBUG_GUI_Rebuild();
+            DBGUI_NextWindowIfActiveHidden();
+            return true;
+        }
+        else {
+            LOG_MSG("No such window '%s'. Windows are: %s",found,dbg.windowlist_by_name().c_str());
+            return false;
+        }
+    }
+
 	if (command == "MEMDUMP") { // Dump memory to file
-		Bit16u seg = (Bit16u)GetHexValue(found,found); found++;
-		Bit32u ofs = GetHexValue(found,found); found++;
-		Bit32u num = GetHexValue(found,found); found++;
-		SaveMemory(seg,ofs,num);
+		uint16_t seg;
+		uint32_t ofs, num;
+		if (!ParseMemoryDumpArguments(found,seg,ofs,num)) {
+			DEBUG_ShowMsg("DEBUG: Invalid memory dump arguments. Usage: MEMDUMP seg:off len [filename].\n");
+			return true;
+		}
+		SaveMemory(*found ? found : "MEMDUMP.TXT",seg,ofs,num);
 		return true;
-	};
+	}
 
 	if (command == "MEMDUMPBIN") { // Dump memory to file binary
-		Bit16u seg = (Bit16u)GetHexValue(found,found); found++;
-		Bit32u ofs = GetHexValue(found,found); found++;
-		Bit32u num = GetHexValue(found,found); found++;
-		SaveMemoryBin(seg,ofs,num);
+		uint16_t seg;
+		uint32_t ofs, num;
+		if (!ParseMemoryDumpArguments(found,seg,ofs,num)) {
+			DEBUG_ShowMsg("DEBUG: Invalid memory dump arguments. Usage: MEMDUMPBIN seg:off len [filename].\n");
+			return true;
+		}
+		SaveMemoryBin(*found ? found : "MEMDUMP.BIN",seg,ofs,num);
 		return true;
-	};
+	}
+
+    if (command == "MEMFIND") { // Start a memory search instance with seg:ofs range
+		uint32_t valfind;
+		uint8_t valfind8;
+		uint16_t valfind16;
+		uint32_t valfind32;
+		uint32_t listedvalues = 0;
+		if (found[0] == '!'){
+			if (MEMFINDInstance != NULL){
+				DEBUG_ShowMsg("DEBUG: Memory search instance cancelled.");
+				MEMFINDInstance->tableTruth.clear();
+				MEMFINDInstance->tableValue.clear();
+				MEMFINDInstance->tableTruth.shrink_to_fit();
+				MEMFINDInstance->tableValue.shrink_to_fit();
+				delete MEMFINDInstance;
+				MEMFINDInstance = NULL;
+			} else {
+				DEBUG_ShowMsg("DEBUG: No active search instances to cancel.");
+			}
+			return true;
+		} else if (found[0] == 'L'){
+			if (MEMFINDInstance != NULL){
+				DEBUG_BeginPagedContent();
+				uint32_t j = 0;
+				for (uint32_t i = MEMFINDInstance->baseLinear; i < MEMFINDInstance->baseLinear + MEMFINDInstance->range; i+=MEMFINDInstance->size){
+							switch (MEMFINDInstance->size){
+								case 1:
+									mem_readb_checked((PhysPt)(i),&valfind8);
+									valfind = valfind8;
+									break;
+								case 2:
+									mem_readw_checked((PhysPt)(i),&valfind16);
+									valfind = valfind16;
+									break;
+								case 4:
+									mem_readd_checked((PhysPt)(i),&valfind32);
+									valfind = valfind32;
+									break;
+								default:
+									mem_readb_checked((PhysPt)(i),&valfind8);
+									valfind = valfind8;
+									break;
+							}
+							if (MEMFINDInstance->tableTruth[j] == true){
+								listedvalues++;
+								DEBUG_ShowMsg("DEBUG: [MEMFIND] Address: %04X:%06X (lin %08X) Current Value: %0*X\n",MEMFINDInstance->seg,(MEMFINDInstance->ofs + (i - MEMFINDInstance->baseLinear)),i,MEMFINDInstance->size*2,valfind);
+							}
+							j+=MEMFINDInstance->size;
+						}
+				DEBUG_ShowMsg("DEBUG: [MEMFIND] Matched values during current instance: %06X\n",listedvalues);
+				DEBUG_EndPagedContent();
+			} else {
+				DEBUG_ShowMsg("DEBUG: No active search instances to list from.");
+			}
+			return true;
+		}
+		uint16_t seg = (uint16_t)GetHexValue(found,found); found++;
+		uint32_t ofs = GetHexValue(found,found); found++;
+		uint32_t num = GetHexValue(found,found); found++;
+		if ((MEMFINDInstance == NULL) && (num > 0)){
+			uint64_t base = GetAddress(seg,ofs);
+			if (base == mem_no_address){
+				DEBUG_ShowMsg("DEBUG: Invalid selector/segment, cancelling.");
+				return true;
+			}
+			uint64_t memBytes = (uint64_t)MEM_TotalPages() << 12;
+			if ((base + (uint64_t)num) > memBytes){
+				DEBUG_ShowMsg("DEBUG: Range exceeds configured memory (%lX bytes), cancelling.",(unsigned long)memBytes);
+				return true;
+			}
+			DEBUG_ShowMsg("DEBUG: Created memory search instance.");
+			MEMFINDInstance = new MEMFinder;
+			MEMFINDInstance->baseLinear = (uint32_t)base;
+		} else if ((MEMFINDInstance == NULL) && (num == 0)){
+			DEBUG_ShowMsg("DEBUG: --MEMFIND-- Start memory search instance.");
+			DEBUG_ShowMsg("DEBUG: Use MEMS to proceed through search instance.");
+			DEBUG_ShowMsg("DEBUG: Usage: MEMFIND (!/L) [seg]:[offset] [range] (B/W/D)");
+			DEBUG_ShowMsg("DEBUG: L - List entries matched in the search instance.");
+			DEBUG_ShowMsg("DEBUG: ! - Cancel memory search instance.");
+			return true;
+		} else if (MEMFINDInstance != NULL){
+			DEBUG_ShowMsg("DEBUG: Memory search instance is already active.");
+			return true;
+		}
+		switch (*found){
+			case 'B':
+				DEBUG_ShowMsg("DEBUG: 1 byte specified.");
+				MEMFINDInstance->size = 1;
+				break;
+			case 'W':
+				DEBUG_ShowMsg("DEBUG: 2 bytes specified.");
+				MEMFINDInstance->size = 2;
+				break;
+			case 'D':
+				DEBUG_ShowMsg("DEBUG: 4 bytes specified.");
+				MEMFINDInstance->size = 4;
+				break;
+			default:
+				DEBUG_ShowMsg("DEBUG: No size specified, using 1 byte.");
+				MEMFINDInstance->size = 1;
+				break;
+		}
+		DEBUG_ShowMsg("DEBUG: RAM search from %04X:%04X (lin %08X) with range: %06X\n",seg,ofs,MEMFINDInstance->baseLinear,num);
+		MEMFINDInstance->range = num;
+		MEMFINDInstance->ofs = ofs;
+		MEMFINDInstance->seg = seg;
+		MEMFINDInstance->tableTruth.resize(num,true);
+		for (uint32_t i = MEMFINDInstance->baseLinear; i < MEMFINDInstance->baseLinear + MEMFINDInstance->range; i++){
+			mem_readb_checked((PhysPt)(i),&valfind8);
+			MEMFINDInstance->tableValue.push_back(valfind8);
+		}
+		return true;
+	}
+
+	if (command == "MEMS") { // Search through MEMFIND for matching values in memory search instance
+		bool parsed;
+		uint32_t valfind;
+		uint8_t valfind8;
+		uint16_t valfind16;
+		uint32_t valfind32;
+		uint32_t value;
+		uint32_t matches = 0;
+		char opTypeStr[26];
+		if (MEMFINDInstance == NULL){
+			DEBUG_ShowMsg("DEBUG: MEMFIND Memory search is not active.\n");
+			return true;
+		}
+		switch (found[0]){
+			case '>':
+				if (found[1] == '='){
+					found+=2;
+					MEMFINDInstance->opType = 4;
+					sprintf(opTypeStr, "GREATER THAN OR EQUAL TO");
+				} else {
+					found+=1;
+					MEMFINDInstance->opType = 1;
+					sprintf(opTypeStr, "GREATER THAN");
+				}
+				break;
+			case '<':
+				if (found[1] == '='){
+					found+=2;
+					MEMFINDInstance->opType = 5;
+					sprintf(opTypeStr, "LESS THAN OR EQUAL TO");
+				} else {
+					found+=1;
+					MEMFINDInstance->opType = 2;
+					sprintf(opTypeStr, "LESS THAN");
+				}
+				break;
+			case '!':
+				found+=1;
+				MEMFINDInstance->opType = 3;
+				sprintf(opTypeStr, "NOT EQUAL TO");
+				break;
+			case '=':
+				found+=1;
+				MEMFINDInstance->opType = 0;
+				sprintf(opTypeStr, "EQUAL TO");
+			default:
+				MEMFINDInstance->opType = 0;
+				sprintf(opTypeStr, "EQUAL TO");
+				break;
+		}
+		SkipSpace(found);
+		if (*found == ' '){
+			DEBUG_ShowMsg("DEBUG: MEMS - Memory Search from MEMFIND instance.\n");
+			DEBUG_ShowMsg("DEBUG: Usage: MEMS (OPERATOR) VALUE.\n");
+			DEBUG_ShowMsg("DEBUG: Valid operators: >, >=, <, <=, !, =.\n");
+			return true;
+		} else if (*found == '\0'){
+			DEBUG_ShowMsg("DEBUG: No value was entered. Comparing with previous values.\n");
+			MEMFINDInstance->usePreviousValue = true;
+			value = 0;
+		} else {
+			value = GetHexValue(found,found,&parsed);
+			if (((value > 255) && (MEMFINDInstance->size == 1)) || ((value > 65535) && (MEMFINDInstance->size == 2))){
+				DEBUG_ShowMsg("DEBUG: Memory search failed. Value is larger than specified size range.\n");
+				return true;
+			}
+			MEMFINDInstance->value = value;
+			MEMFINDInstance->usePreviousValue = false;
+		}
+		uint32_t y = 0;	//This index is seperated from the for loop, as the for loop can start from any index while this particular index starts at 0
+		for (uint32_t i = MEMFINDInstance->baseLinear; i < MEMFINDInstance->baseLinear + MEMFINDInstance->range; i+=MEMFINDInstance->size){
+			switch (MEMFINDInstance->size){
+				case 1:
+					mem_readb_checked((PhysPt)(i),&valfind8);
+					valfind = valfind8;
+					if (MEMFINDInstance->usePreviousValue == true){
+						memcpy(&value, &MEMFINDInstance->tableValue[y], 1);
+					}
+					break;
+				case 2:
+					mem_readw_checked((PhysPt)(i),&valfind16);
+					valfind = valfind16;
+					if (MEMFINDInstance->usePreviousValue == true){
+						memcpy(&value, &MEMFINDInstance->tableValue[y], 2);
+					}
+					break;
+				case 4:
+					mem_readd_checked((PhysPt)(i),&valfind32);
+					valfind = valfind32;
+					if (MEMFINDInstance->usePreviousValue == true){
+						memcpy(&value, &MEMFINDInstance->tableValue[y], 4);
+					}
+					break;
+				default:
+					mem_readb_checked((PhysPt)(i),&valfind8);
+					valfind = valfind8;
+					if (MEMFINDInstance->usePreviousValue == true){
+						memcpy(&value, &MEMFINDInstance->tableValue[y], 1);
+					}
+					break;
+			}
+			switch (MEMFINDInstance->opType){
+				case 1:
+					if ((valfind > value) && (MEMFINDInstance->tableTruth[y] == true)){
+						matches++;
+					} else {
+						MEMFINDInstance->tableTruth[y] = false;
+					}
+					break;
+				case 2:
+					if ((valfind < value) && (MEMFINDInstance->tableTruth[y] == true)){
+						matches++;
+					} else {
+						MEMFINDInstance->tableTruth[y] = false;
+					}
+					break;
+				case 3:
+					if ((valfind != value) && (MEMFINDInstance->tableTruth[y] == true)){
+						matches++;
+					} else {
+						MEMFINDInstance->tableTruth[y] = false;
+					}
+					break;
+				case 4:
+					if ((valfind >= value) && (MEMFINDInstance->tableTruth[y] == true)){
+						matches++;
+					} else {
+						MEMFINDInstance->tableTruth[y] = false;
+					}
+					break;
+				case 5:
+					if ((valfind <= value) && (MEMFINDInstance->tableTruth[y] == true)){
+						matches++;
+					} else {
+						MEMFINDInstance->tableTruth[y] = false;
+					}
+					break;
+				default:
+					if ((valfind == value) && (MEMFINDInstance->tableTruth[y] == true)){
+						matches++;
+					} else {
+						MEMFINDInstance->tableTruth[y] = false;
+					}
+					break;
+			}
+			y+=MEMFINDInstance->size;
+		}
+		MEMFINDInstance->matches = matches;
+		MEMFINDInstance->iterations++;
+		if (MEMFINDInstance->matches == 0){
+			if (MEMFINDInstance->usePreviousValue == true){
+				DEBUG_ShowMsg("DEBUG: No more matches found when comparing %s previous value. Memory search instance finished.\n",opTypeStr);
+			} else {
+				DEBUG_ShowMsg("DEBUG: No more matches found with value %s (%0*X). Memory search instance finished.\n",opTypeStr,MEMFINDInstance->size*2,value);
+			}
+			MEMFINDInstance->tableTruth.clear();
+			MEMFINDInstance->tableValue.clear();
+			MEMFINDInstance->tableTruth.shrink_to_fit();
+			MEMFINDInstance->tableValue.shrink_to_fit();
+			delete MEMFINDInstance;
+			MEMFINDInstance = NULL;
+		} else {
+				if (MEMFINDInstance->usePreviousValue == true){
+					DEBUG_ShowMsg("DEBUG: (%06X) addresses matching %s their previous values. Iterations: %06X\n",MEMFINDInstance->matches,opTypeStr,MEMFINDInstance->iterations);
+				} else {
+					DEBUG_ShowMsg("DEBUG: (%06X) matches found with value %s (%0*X). Iterations: %06X\n",MEMFINDInstance->matches,opTypeStr,MEMFINDInstance->size*2,value,MEMFINDInstance->iterations);
+				}
+		}
+		return true;
+	}
 
 	if (command == "IV") { // Insert variable
-		Bit16u seg = (Bit16u)GetHexValue(found,found); found++;
-		Bit32u ofs = (Bit16u)GetHexValue(found,found); found++;
+		uint16_t seg = (uint16_t)GetHexValue(found,found); found++;
+		uint32_t ofs = GetHexValue(found,found); found++;
 		char name[16];
 		for (int i=0; i<16; i++) {
 			if (found[i] && (found[i]!=' ')) name[i] = found[i];
-			else { name[i] = 0; break; };
-		};
+			else { name[i] = 0; break; }
+		}
 		name[15] = 0;
 
 		if(!name[0]) return false;
 		DEBUG_ShowMsg("DEBUG: Created debug var %s at %04X:%04X\n",name,seg,ofs);
-		CDebugVar::InsertVariable(name,GetAddress(seg,ofs));
+		CDebugVar::InsertVariable(name,(PhysPt)GetAddress(seg,ofs));
 		return true;
-	};
+	}
 
 	if (command == "SV") { // Save variables
 		char name[13];
 		for (int i=0; i<12; i++) {
 			if (found[i] && (found[i]!=' ')) name[i] = found[i];
-			else { name[i] = 0; break; };
-		};
+			else { name[i] = 0; break; }
+		}
 		name[12] = 0;
 		if(!name[0]) return false;
 		DEBUG_ShowMsg("DEBUG: Variable list save (%s) : %s.\n",name,(CDebugVar::SaveVars(name)?"ok":"failure"));
 		return true;
-	};
+	}
 
 	if (command == "LV") { // load variables
 		char name[13];
 		for (int i=0; i<12; i++) {
 			if (found[i] && (found[i]!=' ')) name[i] = found[i];
-			else { name[i] = 0; break; };
-		};
+			else { name[i] = 0; break; }
+		}
 		name[12] = 0;
 		if(!name[0]) return false;
 		DEBUG_ShowMsg("DEBUG: Variable list load (%s) : %s.\n",name,(CDebugVar::LoadVars(name)?"ok":"failure"));
 		return true;
-	};
+	}
 
+    if (command == "EV") { // echo value (for viewing contents through GetHexValue
+        std::string cpptmp;
+        char tmp[128];
+        bool parsed;
+
+        SkipSpace(found);
+        DEBUG_ShowMsg("EV of '%s' is:",found);
+
+        while (*found) {
+            uint32_t value = GetHexValue(found,found,&parsed); SkipSpace(found);
+            if (!parsed) {
+                DEBUG_ShowMsg("GetHexValue parse error at %s",found);
+                break;
+            }
+            sprintf(tmp,"%lx",(unsigned long)value);
+            if (!cpptmp.empty()) cpptmp += " ";
+            cpptmp += tmp;
+        }
+
+        DEBUG_ShowMsg("%s",cpptmp.c_str());
+        return true;
+    }
+	
 	if (command == "ADDLOG") {
 		if(found && *found)	DEBUG_ShowMsg("NOTICE: %s\n",found);
 		return true;
-	};
+	}
 
 	if (command == "SR") { // Set register value
 		DEBUG_ShowMsg("DEBUG: Set Register %s.\n",(ChangeRegister(found)?"success":"failure"));
 		return true;
-	};
+	}
 
 	if (command == "SM") { // Set memory with following values
-		Bit16u seg = (Bit16u)GetHexValue(found,found); found++;
-		Bit32u ofs = GetHexValue(found,found); found++;
-		Bit16u count = 0;
+		uint16_t seg = (uint16_t)GetHexValue(found,found);
+		if (*found == ':') { // allow seg:off syntax
+			found++;
+			SkipSpace(found);
+		}
+		uint32_t ofs = GetHexValue(found,found); SkipSpace(found);
+		uint16_t count = 0;
+		bool parsed;
+
 		while (*found) {
-			while (*found==' ') found++;
-			if (*found) {
-				Bit8u value = (Bit8u)GetHexValue(found,found);
-				if(*found) found++;
-				mem_writeb_checked(GetAddress(seg,ofs+count),value);
+			char prefix = 'B';
+			uint32_t value;
+
+			/* allow d: w: b: prefixes */
+			if ((*found == 'B' || *found == 'W' || *found == 'D') && found[1] == ':') {
+				prefix = *found; found += 2;
+				value = GetHexValue(found,found,&parsed);
+			}
+			else {
+				value = GetHexValue(found,found,&parsed);
+			}
+
+			SkipSpace(found);
+			if (!parsed) {
+				DEBUG_ShowMsg("GetHexValue parse error at %s",found);
+				break;
+			}
+
+			if (prefix == 'D') {
+				mem_writed_checked((PhysPt)GetAddress(seg,ofs+count),value);
+				count += 4;
+			}
+			else if (prefix == 'W') {
+				mem_writew_checked((PhysPt)GetAddress(seg,ofs+count),value);
+				count += 2;
+			}
+			else if (prefix == 'B') {
+				mem_writeb_checked((PhysPt)GetAddress(seg,ofs+count),value);
 				count++;
 			}
-		};
-		DEBUG_ShowMsg("DEBUG: Memory changed.\n");
+		}
+
+		if (count > 0)
+			DEBUG_ShowMsg("DEBUG: Memory changed (%u bytes)\n",(unsigned int)count);
+
 		return true;
-	};
+	}
+
+	if (command == "SMV") { // Set memory with following values (virtual linear address)
+		uint32_t ofs = GetHexValue(found,found); SkipSpace(found);
+		uint16_t count = 0;
+		bool parsed;
+
+		while (*found) {
+			char prefix = 'B';
+			uint32_t value;
+
+			/* allow d: w: b: prefixes */
+			if ((*found == 'B' || *found == 'W' || *found == 'D') && found[1] == ':') {
+				prefix = *found; found += 2;
+				value = GetHexValue(found,found,&parsed);
+			}
+			else {
+				value = GetHexValue(found,found,&parsed);
+			}
+
+			SkipSpace(found);
+			if (!parsed) {
+				DEBUG_ShowMsg("GetHexValue parse error at %s",found);
+				break;
+			}
+
+			if (prefix == 'D') {
+				mem_writed_checked((PhysPt)(ofs+count),value);
+				count += 4;
+			}
+			else if (prefix == 'W') {
+				mem_writew_checked((PhysPt)(ofs+count),value);
+				count += 2;
+			}
+			else if (prefix == 'B') {
+				mem_writeb_checked((PhysPt)(ofs+count),value);
+				count++;
+			}
+		}
+
+		if (count > 0)
+			DEBUG_ShowMsg("DEBUG: Memory changed (%u bytes)\n",(unsigned int)count);
+
+		return true;
+	}
+
+	if (command == "SMP") { // Set memory with following values (physical address)
+		uint32_t ofs = GetHexValue(found,found); SkipSpace(found);
+		uint16_t count = 0;
+		bool parsed;
+
+		while (*found) {
+			char prefix = 'B';
+			uint32_t value;
+
+			/* allow d: w: b: prefixes */
+			if ((*found == 'B' || *found == 'W' || *found == 'D') && found[1] == ':') {
+				prefix = *found; found += 2;
+				value = GetHexValue(found,found,&parsed);
+			}
+			else {
+				value = GetHexValue(found,found,&parsed);
+			}
+
+			SkipSpace(found);
+			if (!parsed) {
+				DEBUG_ShowMsg("GetHexValue parse error at %s",found);
+				break;
+			}
+
+			if (prefix == 'D') {
+				physdev_writed((PhysPt)(ofs+count),value);
+				count += 4;
+			}
+			else if (prefix == 'W') {
+				physdev_writew((PhysPt)(ofs+count),value);
+				count += 2;
+			}
+			else if (prefix == 'B') {
+				physdev_writeb((PhysPt)(ofs+count),value);
+				count++;
+			}
+		}
+
+		if (count > 0)
+			DEBUG_ShowMsg("DEBUG: Memory changed (%u bytes)\n",(unsigned int)count);
+
+		return true;
+	}
+
+	if (command == "BPSYSENTER") {
+		if (Toggle_BreakSYSEnter())
+			DEBUG_ShowMsg("DEBUG: Breakpoint on SYSENTER set\n");
+		else
+			DEBUG_ShowMsg("DEBUG: Breakpoint on SYSENTER cleared\n");
+		return true;
+	}
+
+	if (command == "BPSYSEXIT") {
+		if (Toggle_BreakSYSExit())
+			DEBUG_ShowMsg("DEBUG: Breakpoint on SYSEXIT set\n");
+		else
+			DEBUG_ShowMsg("DEBUG: Breakpoint on SYSEXIT cleared\n");
+		return true;
+	}
 
 	if (command == "BP") { // Add new breakpoint
-		Bit16u seg = (Bit16u)GetHexValue(found,found);found++; // skip ":"
-		Bit32u ofs = GetHexValue(found,found);
+		uint16_t seg = (uint16_t)GetHexValue(found,found);found++; // skip ":"
+		uint32_t ofs = GetHexValue(found,found);
 		CBreakpoint::AddBreakpoint(seg,ofs,false);
 		DEBUG_ShowMsg("DEBUG: Set breakpoint at %04X:%04X\n",seg,ofs);
 		return true;
-	};
+	}
 
 #if C_HEAVY_DEBUG
 
 	if (command == "BPM") { // Add new breakpoint
-		Bit16u seg = (Bit16u)GetHexValue(found,found);found++; // skip ":"
-		Bit32u ofs = GetHexValue(found,found);
+		uint16_t seg = (uint16_t)GetHexValue(found,found);found++; // skip ":"
+		uint32_t ofs = GetHexValue(found,found);
 		CBreakpoint::AddMemBreakpoint(seg,ofs);
 		DEBUG_ShowMsg("DEBUG: Set memory breakpoint at %04X:%04X\n",seg,ofs);
 		return true;
-	};
+	}
 
 	if (command == "BPPM") { // Add new breakpoint
-		Bit16u seg = (Bit16u)GetHexValue(found,found);found++; // skip ":"
-		Bit32u ofs = GetHexValue(found,found);
+		uint16_t seg = (uint16_t)GetHexValue(found,found);found++; // skip ":"
+		uint32_t ofs = GetHexValue(found,found);
 		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(seg,ofs);
 		if (bp)	{
 			bp->SetType(BKPNT_MEMORY_PROT);
 			DEBUG_ShowMsg("DEBUG: Set prot-mode memory breakpoint at %04X:%08X\n",seg,ofs);
 		}
 		return true;
-	};
+	}
 
 	if (command == "BPLM") { // Add new breakpoint
-		Bit32u ofs = GetHexValue(found,found);
+		uint32_t ofs = GetHexValue(found,found);
 		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(0,ofs);
 		if (bp) bp->SetType(BKPNT_MEMORY_LINEAR);
 		DEBUG_ShowMsg("DEBUG: Set linear memory breakpoint at %08X\n",ofs);
 		return true;
-	};
+	}
 
 #endif
 
 	if (command == "BPINT") { // Add Interrupt Breakpoint
-		Bit8u intNr	= (Bit8u)GetHexValue(found,found);
+		uint8_t intNr	= (uint8_t)GetHexValue(found,found);
 		bool all = !(*found);
-		Bit8u valAH = (Bit8u)GetHexValue(found,found);
+		uint8_t valAH = (uint8_t)GetHexValue(found,found);
 		if ((valAH==0x00) && (*found=='*' || all)) {
 			CBreakpoint::AddIntBreakpoint(intNr,BPINT_ALL,BPINT_ALL,false);
 			DEBUG_ShowMsg("DEBUG: Set interrupt breakpoint at INT %02X\n",intNr);
 		} else {
 			all = !(*found);
-			Bit8u valAL = (Bit8u)GetHexValue(found,found);
+			uint8_t valAL = (uint8_t)GetHexValue(found,found);
 			if ((valAL==0x00) && (*found=='*' || all)) {
 				CBreakpoint::AddIntBreakpoint(intNr,valAH,BPINT_ALL,false);
 				DEBUG_ShowMsg("DEBUG: Set interrupt breakpoint at INT %02X AH=%02X\n",intNr,valAH);
@@ -1170,43 +2861,268 @@ bool ParseCommand(char* str) {
 			}
 		}
 		return true;
-	};
+	}
 
 	if (command == "BPLIST") {
+        DEBUG_BeginPagedContent();
 		DEBUG_ShowMsg("Breakpoint list:\n");
 		DEBUG_ShowMsg("-------------------------------------------------------------------------\n");
 		CBreakpoint::ShowList();
+        DEBUG_EndPagedContent();
 		return true;
-	};
+	}
+    
+    if (command == "FM") { // Freeze memory value at address
+		uint16_t seg = (uint16_t)GetHexValue(found,found);found++; // skip ":"
+		uint32_t ofs = GetHexValue(found,found);
+        uint8_t value;
+		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(seg,ofs);
+        Bitu address = (Bitu)GetAddress(bp->GetSegment(),bp->GetOffset());
+		mem_readb_checked((PhysPt)address,&value);
+        if (bp){ 
+            bp->SetType(BKPNT_MEMORY_FREEZE);
+            bp->SetValue(value);
+        }
+		DEBUG_ShowMsg("DEBUG: Set memory freeze at %04X:%04X with value: %02X\n",seg,ofs,value);
+		return true;
+	}
 
 	if (command == "BPDEL") { // Delete Breakpoints
-		Bit8u bpNr	= (Bit8u)GetHexValue(found,found);
+		uint8_t bpNr	= (uint8_t)GetHexValue(found,found); 
 		if ((bpNr==0x00) && (*found=='*')) { // Delete all
 			CBreakpoint::DeleteAll();
+			Clear_SYSENTER_Debug();
 			DEBUG_ShowMsg("DEBUG: Breakpoints deleted.\n");
 		} else {
 			// delete single breakpoint
 			DEBUG_ShowMsg("DEBUG: Breakpoint deletion %s.\n",(CBreakpoint::DeleteByIndex(bpNr)?"success":"failure"));
 		}
 		return true;
-	};
+	}
+
+	if (command == "VRT") {
+		DEBUG_HaltOnRetrace = true;
+		command = "RUN";
+	}
+
+	if (command == "RUN") {
+		DrawRegistersUpdateOld();
+		debug_running = false;
+		debugging=false;
+		DrawCode();
+		DrawInput();
+		logBuffSuppressConsole = false;
+		if (logBuffSuppressConsoleNeedUpdate) {
+			logBuffSuppressConsoleNeedUpdate = false;
+			DEBUG_RefreshPage(0);
+		}
+
+		Bits DEBUG_NullCPUCore(void);
+
+		inhibit_int_breakpoint = true;
+		DEBUG_Run(1,false);
+		inhibit_int_breakpoint = false;
+		mainMenu.get_item("debugger_rundebug").check(false).refresh_item(mainMenu);
+		mainMenu.get_item("debugger_runnormal").check(true).refresh_item(mainMenu);
+		mainMenu.get_item("debugger_runwatch").check(false).refresh_item(mainMenu);
+
+		DOSBOX_SetNormalLoop();	
+		GFX_SetTitle(-1,-1,-1,is_paused);
+		return true;
+	}
+
+	if (command == "RUNWATCH") {
+		auto oldcore = cpudecoder;
+		runnormal = false;
+		inhibit_int_breakpoint = true;
+		DEBUG_Run(1,true);
+		inhibit_int_breakpoint = false;
+		cpudecoder = oldcore;
+		debug_running = true;
+		debugging = true;
+		CBreakpoint::ActivateBreakpoints();
+		mainMenu.get_item("debugger_rundebug").check(false).refresh_item(mainMenu);
+		mainMenu.get_item("debugger_runnormal").check(false).refresh_item(mainMenu);
+		mainMenu.get_item("debugger_runwatch").check(true).refresh_item(mainMenu);
+		DEBUG_DrawScreen();
+		return true;
+	}
+
+	if (command == "STEPIN") {
+		/* External single-instruction step-into. Mirrors the KEY_F(11) trace-into
+		 * path so the CPU decoder executes exactly one guest instruction inside
+		 * DEBUG_Run(1,true) and returns before the command response is sent;
+		 * execution therefore stays stopped in the debugger loop. */
+		if (!debugging || debug_running) {
+			DEBUG_ShowMsg("DEBUG: STEPIN requires the debugger to be stopped\n");
+			return false;
+		}
+		exitLoop = false;
+		mustCompleteInstruction = true;
+		DEBUG_Run(1,true);
+		mustCompleteInstruction = false;
+		DEBUG_ShowMsg("DEBUG: STEPIN CS:IP=%04X:%04X AX=%04X BX=%04X CX=%04X DX=%04X\n",
+			SegValue(cs),reg_eip,reg_ax,reg_bx,reg_cx,reg_dx);
+		/* Keep the interactive display truthful after an external step. The
+		 * F10/F11 key handlers refresh it, but an EXEC STEPIN bypasses them and
+		 * check_rescroll has already been consumed, so do it explicitly with the
+		 * existing update routines. */
+		DrawRegistersUpdateOld();
+		DEBUG_DrawScreen();
+		return true;
+	}
+
+	if (command == "MEMREAD") {
+		/* External bounded memory observation: returns the actual conventional
+		 * RAM bytes through the debugger response. Read-only - it never executes
+		 * a guest instruction, never writes guest memory or files, and refuses a
+		 * request it cannot fully satisfy instead of substituting zero bytes. */
+		if (!debugging || debug_running) {
+			DEBUG_ShowMsg("DEBUG: MEMREAD requires the debugger to be stopped\n");
+			return false;
+		}
+		if (cpu.pmode) {
+			DEBUG_ShowMsg("DEBUG: MEMREAD supports real mode only\n");
+			return false;
+		}
+		unsigned long seg = 0, ofs = 0, len = 0;
+		int consumed = 0;
+		char trailing = 0;
+		if (sscanf(found, "%lx:%lx %lx%n", &seg, &ofs, &len, &consumed) != 3
+				|| sscanf(found + consumed, " %c", &trailing) == 1
+				|| seg > 0xFFFF || ofs > 0xFFFF || len < 1 || len > 256
+				|| ofs + len > 0x10000) {
+			DEBUG_ShowMsg("DEBUG: MEMREAD usage: MEMREAD <seg>:<off> <length 1-256> (hex)\n");
+			return false;
+		}
+		unsigned long phys = seg * 16 + ofs;
+		if (phys + len > 0xA0000) {
+			DEBUG_ShowMsg("DEBUG: MEMREAD reads conventional RAM below A0000h only\n");
+			return false;
+		}
+		char hex[2 * 256 + 1];
+		for (unsigned long i = 0; i < len; i++) {
+			uint8_t value = 0;
+			if (mem_readb_checked((PhysPt)(phys + i), &value)) {
+				DEBUG_ShowMsg("DEBUG: MEMREAD cannot read %04lX:%04lX\n", seg, ofs + i);
+				return false;
+			}
+			snprintf(&hex[i * 2], 3, "%02X", (unsigned)value);
+		}
+		DEBUG_ShowMsg("DEBUG: MEMREAD %04lX:%04lX LEN=%04lX HEX=%s\n", seg, ofs, len, hex);
+		return true;
+	}
+
+    if (command == "A20") {
+        void MEM_A20_Enable(bool enabled);
+        bool MEM_A20_Enabled(void);
+
+        command.clear();
+		stream >> command;
+
+        if (command == "ON" || command == "1")
+            MEM_A20_Enable(true);
+        else if (command == "OFF" || command == "0")
+            MEM_A20_Enable(false);
+        else if (command == "")
+            DEBUG_ShowMsg("A20 gate is %s",MEM_A20_Enabled() ? "ON" : "OFF");
+        else
+            return false;
+
+        return true;
+    }
+
+    if (command == "PIC") { // interrupt controller state/controls
+        void DEBUG_PICSignal(int irq,bool raise);
+        void DEBUG_PICMask(int irq,bool mask);
+        void DEBUG_PICAck(int irq);
+        void DEBUG_LogPIC(void);
+
+        DEBUG_BeginPagedContent();
+
+        command.clear();
+		stream >> command;
+
+        if (command == "MASKIRQ") {
+            std::string what;
+            stream >> what;
+            int irq = atoi(what.c_str());
+            DEBUG_PICMask(irq,true);
+        }
+        else if (command == "UNMASKIRQ") {
+            std::string what;
+            stream >> what;
+            int irq = atoi(what.c_str());
+            DEBUG_PICMask(irq,false);
+        }
+        else if (command == "ACKIRQ") { /* debugging: manually acknowledge an IRQ where the DOS program failed to do so */
+            std::string what;
+            stream >> what;
+            int irq = atoi(what.c_str());
+            DEBUG_PICAck(irq);
+        }
+        else if (command == "LOWERIRQ") { /* manually lower an IRQ signal */
+            std::string what;
+            stream >> what;
+            int irq = atoi(what.c_str());
+            DEBUG_PICSignal(irq,false);
+        }
+        else if (command == "RAISEIRQ") { /* manually raise an IRQ signal */
+            std::string what;
+            stream >> what;
+            int irq = atoi(what.c_str());
+            DEBUG_PICSignal(irq,true);
+        }
+        else if (command == "") {
+            DEBUG_LogPIC();
+        }
+        else {
+            DEBUG_EndPagedContent();
+            return false;
+        }
+
+        DEBUG_EndPagedContent();
+
+        return true;
+    }
 
 	if (command == "C") { // Set code overview
-		Bit16u codeSeg = (Bit16u)GetHexValue(found,found); found++;
-		Bit32u codeOfs = GetHexValue(found,found);
+		uint16_t codeSeg = (uint16_t)GetHexValue(found,found); found++;
+		uint32_t codeOfs = GetHexValue(found,found);
 		DEBUG_ShowMsg("DEBUG: Set code overview to %04X:%04X\n",codeSeg,codeOfs);
 		codeViewData.useCS	= codeSeg;
 		codeViewData.useEIP = codeOfs;
 		codeViewData.cursorPos = 0;
 		return true;
-	};
+	}
 
 	if (command == "D") { // Set data overview
-		dataSeg = (Bit16u)GetHexValue(found,found); found++;
-		dataOfs = GetHexValue(found,found);
+		dataSeg = (uint16_t)GetHexValue(found,found); SkipSpace(found);
+		if (*found == ':') { // allow seg:off syntax
+			found++;
+			SkipSpace(found);
+		}
+		dataOfs = GetHexValue(found,found); SkipSpace(found);
+		dbg.set_data_view(DBGBlock::DATV_SEGMENTED);
 		DEBUG_ShowMsg("DEBUG: Set data overview to %04X:%04X\n",dataSeg,dataOfs);
 		return true;
-	};
+	}
+
+	if (command == "DV") { // Set data overview
+		dataSeg = 0;
+		dataOfs = GetHexValue(found,found); SkipSpace(found);
+		dbg.set_data_view(DBGBlock::DATV_VIRTUAL);
+		DEBUG_ShowMsg("DEBUG: Set data overview to %04X:%04X\n",dataSeg,dataOfs);
+		return true;
+	}
+
+	if (command == "DP") { // Set data overview
+		dataSeg = 0;
+		dataOfs = GetHexValue(found,found); SkipSpace(found);
+		dbg.set_data_view(DBGBlock::DATV_PHYSICAL);
+		DEBUG_ShowMsg("DEBUG: Set data overview to %04X:%04X\n",dataSeg,dataOfs);
+		return true;
+	}
 
 #if C_HEAVY_DEBUG
 
@@ -1240,49 +3156,1070 @@ bool ParseCommand(char* str) {
 		//Initialize log object
 		cpuLogFile << hex << noshowbase << setfill('0') << uppercase;
 		cpuLog = true;
-		cpuLogCounter = GetHexValue(found,found);
+		cpuLogCounter = (int)GetHexValue(found,found);
 
 		debugging = false;
 		CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip);
 		DOSBOX_SetNormalLoop();	
 		return true;
-	};
+	}
 
 #endif
 
 	if (command == "INTT") { //trace int.
-		Bit8u intNr = (Bit8u)GetHexValue(found,found);
+		uint8_t intNr = (uint8_t)GetHexValue(found,found);
 		DEBUG_ShowMsg("DEBUG: Tracing INT %02X\n",intNr);
 		CPU_HW_Interrupt(intNr);
 		SetCodeWinStart();
 		return true;
-	};
+	}
 
 	if (command == "INT") { // start int.
-		Bit8u intNr = (Bit8u)GetHexValue(found,found);
+		uint8_t intNr = (uint8_t)GetHexValue(found,found);
 		DEBUG_ShowMsg("DEBUG: Starting INT %02X\n",intNr);
 		CBreakpoint::AddBreakpoint(SegValue(cs),reg_eip, true);
 		CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip-1);
 		debugging = false;
 		DrawCode();
+        mainMenu.get_item("debugger_rundebug").check(false).refresh_item(mainMenu);
+        mainMenu.get_item("debugger_runnormal").check(true).refresh_item(mainMenu);
+        mainMenu.get_item("debugger_runwatch").check(false).refresh_item(mainMenu);
 		DOSBOX_SetNormalLoop();
 		CPU_HW_Interrupt(intNr);
 		return true;
-	};
+	}
 
 	if (command == "SELINFO") {
 		while (found[0] == ' ') found++;
 		char out1[200],out2[200];
 		GetDescriptorInfo(found,out1,out2);
-		DEBUG_ShowMsg("SelectorInfo %s:\n%s\n%s\n",found,out1,out2);
+        DEBUG_ShowMsg("SelectorInfo %s:\n", found);
+        DEBUG_ShowMsg("%s\n", out1);
+        DEBUG_ShowMsg("%s\n", out2);
 		return true;
-	};
+	}
 
 	if (command == "DOS") {
 		stream >> command;
 		if (command == "MCBS") LogMCBS();
+		else if (command == "DEVS") LogDEVS();
+		else if (command == "KERN") LogDOSKernMem();
+		else if (command == "XMS") LogXMS();
+#if !defined(OSFREE)
+		else if (command == "EMS") LogEMS();
+#endif
+		else if (command == "FNKEY") LogFNKEY();
+		else return false;
+
 		return true;
 	}
+
+    if (command == "BIOS") {
+        stream >> command;
+
+        if (command == "MEM") LogBIOSMem();
+        else return false;
+
+        return true;
+    }
+
+    if (command == "MMX") { // MMX [=B|=W|=D|=Q|=S] [regindex] [command ...]
+        while (*found == ' ') found++;
+
+        char format = 'a'; /* internal: 'a' for "auto" */
+        if (*found == '=') { /* =q as quads =d as dword =w as word =b as byte */
+            found++;
+            format = *found++;
+            while (*found == ' ') found++;
+        }
+
+        int which = (*found != 0 && isxdigit(*found)) ? (int)strtol(found,&found,16) : -1; /* accept index as hexadecimal to be consistent with the rest of the debugger */
+        while (*found == ' ') found++;
+
+        /* is this an alternate command? */
+        std::string subcommand;
+        {
+            char *start = found;
+            while (*found != 0 && *found != ' ') found++;
+            subcommand = std::string(start,(size_t)(found-start));
+            while (*found == ' ') found++;
+        }
+
+	if (subcommand.empty()) {
+            if (format == 'a') format = 'Q'; // =Q is default
+            if (which >= 0 && which <= 7) {
+                DEBUG_PrintMMX(which,format);
+            }
+            else {
+                DEBUG_ShowMsg("MMX register contents:");
+                for (which=0;which < 8;which++)
+                    DEBUG_PrintMMX(which,format);
+            }
+
+            return true;
+        }
+        else if (subcommand == "SET") { /* remember this function capitalizes the entire string */
+            if (which < 0 || which > 7) return false; // regindex is REQUIRED here
+            // MMX [=B|=W|=D|=Q|=S] <regindex> SET [val,val,...]
+            //
+            // if you don't want to change a particular part of the MMX register, set val to nothing or ""
+            // i.e. to set only the low 16 bits use =W 0 ,,,val
+            static constexpr unsigned int param_max = 8;
+            bool paramexist[param_max];
+            bool paramfset[param_max];
+            double paramf[param_max];
+            uint64_t param[param_max];
+            bool hasfloat=false;
+            unsigned int pi=0;
+
+            while (*found != 0 && pi < param_max) {
+                if (*found == ',') {
+                    found++;
+                    paramexist[pi++] = false; // none specified, ok.
+                    while (*found == ' ') found++;
+                    continue; // skip space , space scan below
+                }
+                else if (found[0] == '\"' && found[1] == '\"') {
+                    found += 2;
+                    paramexist[pi++] = false; // none specified, ok.
+                }
+                else if (found[0] == 'M' && found[1] == 'M' && isxdigit(found[2])) { // i.e. "MM3", allow using other MMX registers as a value
+                    found += 2;
+                    int idx = strtol(found,&found,16);
+                    if (idx >= 0 && idx <= 7) {
+                        param[pi] = reg_mmx[idx]->q;
+                        paramexist[pi] = true;
+                        paramfset[pi] = false;
+                        pi++;
+                    }
+                    else {
+                        paramexist[pi] = false;
+                        pi++;
+                    }
+                }
+                else if (lookslikefloat(found)) {
+                    paramf[pi] = strtod(found,&found);
+                    paramexist[pi] = true;
+                    paramfset[pi] = true;
+                    hasfloat = true;
+                    pi++;
+                }
+                else {
+                    // FIXME: GetHexValue has a 32-bit datatype limit and therefore is unsuitable for 64-bit constants
+                    bool parsed = false;
+                    uint32_t r = GetHexValue(found,found,&parsed);
+                    if (!parsed) return false;
+                    param[pi] = (uint64_t)r;
+                    paramexist[pi] = true;
+                    paramfset[pi] = false;
+                    pi++;
+                }
+
+                while (*found == ' ') found++;
+
+                if (*found == ',') {
+                    found++;
+                    while (*found == ' ') found++;
+                }
+                else {
+                    break; // I guess that's the end of the value
+                }
+            }
+
+            /* if format wasn't specified, auto determine from number of parameters */
+            if (format == 'a') {
+                if (pi > 4) format = 'B';
+                else if (pi > 2) format = 'W';
+                else if (pi > 1) format = hasfloat ? 'S' : 'D';
+                else format = 'Q';
+            }
+
+            if (pi == 0) {
+                // um... I guess we're not setting anything, OK then.
+                return true;
+            }
+
+            while (pi < param_max) paramexist[pi++] = false;
+
+            // FIXME: This could be simple for() loops without copy-pasta if the MMX_reg struct had arrays
+            if (format == 'B') {
+                if (paramexist[0]) reg_mmx[which]->ub.b7 = param[0];
+                if (paramexist[1]) reg_mmx[which]->ub.b6 = param[1];
+                if (paramexist[2]) reg_mmx[which]->ub.b5 = param[2];
+                if (paramexist[3]) reg_mmx[which]->ub.b4 = param[3];
+                if (paramexist[4]) reg_mmx[which]->ub.b3 = param[4];
+                if (paramexist[5]) reg_mmx[which]->ub.b2 = param[5];
+                if (paramexist[6]) reg_mmx[which]->ub.b1 = param[6];
+                if (paramexist[7]) reg_mmx[which]->ub.b0 = param[7];
+            }
+            else if (format == 'W') {
+                if (paramexist[0]) reg_mmx[which]->uw.w3 = param[0];
+                if (paramexist[1]) reg_mmx[which]->uw.w2 = param[1];
+                if (paramexist[2]) reg_mmx[which]->uw.w1 = param[2];
+                if (paramexist[3]) reg_mmx[which]->uw.w0 = param[3];
+            }
+            else if (format == 'D') {
+                if (paramexist[0]) reg_mmx[which]->ud.d1 = param[0];
+                if (paramexist[1]) reg_mmx[which]->ud.d0 = param[1];
+            }
+            else if (format == 'S') {
+                if (paramexist[0]) {
+                    if (paramfset[0]) *((float*)(&param[0])) = (float)paramf[0]; /* which becomes u32[] */
+                    reg_mmx[which]->ud.d1 = param[0];
+                }
+                if (paramexist[1]) {
+                    if (paramfset[1]) *((float*)(&param[1])) = (float)paramf[1]; /* which becomes u32[] */
+                    reg_mmx[which]->ud.d0 = param[1];
+                }
+            }
+            else { // 'Q'
+                if (paramexist[0]) reg_mmx[which]->q = param[0];
+            }
+
+            DEBUG_PrintMMX(which,format);
+            return true;
+        }
+    }
+
+    // NTS: S = single precision float   F = double precision float   X = 128-bit unsigned integer constant
+    if (command == "SSE") { // SSE [=B|=W|=D|=Q|=X|=S|=F] [regindex] [command ...]
+        while (*found == ' ') found++;
+
+        char format = 'a'; /* internal: 'a' for "auto" */
+        if (*found == '=') { /* =q as quads =d as dword =w as word =b as byte */
+            found++;
+            format = *found++;
+            while (*found == ' ') found++;
+        }
+
+        int which = (*found != 0 && isxdigit(*found)) ? (int)strtol(found,&found,16) : -1; /* accept index as hexadecimal to be consistent with the rest of the debugger */
+        while (*found == ' ') found++;
+
+        /* is this an alternate command? */
+        std::string subcommand;
+        {
+            char *start = found;
+            while (*found != 0 && *found != ' ') found++;
+            subcommand = std::string(start,(size_t)(found-start));
+            while (*found == ' ') found++;
+        }
+
+	if (subcommand.empty()) {
+            if (format == 'a') format = 'S'; // =S is default (TODO: Wouldn't it be nice if XMM regs remembered the last datatype used with them so we can use that?)
+            if (which >= 0 && which <= 7) {
+                DEBUG_PrintSSE(which,format);
+            }
+            else {
+                DEBUG_ShowMsg("SSE register contents:");
+                for (which=0;which < 8;which++)
+                    DEBUG_PrintSSE(which,format);
+            }
+
+            return true;
+        }
+        else if (subcommand == "SET") { /* remember this function capitalizes the entire string */
+            if (which < 0 || which > 7) return false; // regindex is REQUIRED here
+            // MMX [=B|=W|=D|=Q] <regindex> SET [val,val,...]
+            //
+            // if you don't want to change a particular part of the MMX register, set val to nothing or ""
+            // i.e. to set only the low 16 bits use =W 0 ,,,val
+            static constexpr unsigned int param_max = 16;
+            bool paramexist[param_max];
+            bool paramfset[param_max];
+            double paramf[param_max];
+            XMM_Reg param[param_max];
+            bool hasfloat=false;
+            unsigned int pi=0;
+
+            while (*found != 0 && pi < param_max) {
+                if (*found == ',') {
+                    found++;
+                    paramexist[pi++] = false; // none specified, ok.
+                    while (*found == ' ') found++;
+                    continue; // skip space , space scan below
+                }
+                else if (found[0] == '\"' && found[1] == '\"') {
+                    found += 2;
+                    paramexist[pi++] = false; // none specified, ok.
+                }
+                else if (found[0] == 'X' && found[1] == 'M' && found[2] == 'M' && isxdigit(found[3])) { // i.e. "XMM3", allow using other XMM registers as a value
+                    found += 3;
+                    int idx = strtol(found,&found,16);
+                    if (idx >= 0 && idx <= 7) {
+                        param[pi] = fpu.xmmreg[idx];
+                        paramexist[pi] = true;
+                        paramfset[pi] = false;
+                        pi++;
+                    }
+                    else {
+                        paramexist[pi] = false;
+                        pi++;
+                    }
+                }
+                else if (found[0] == 'M' && found[1] == 'M' && isxdigit(found[2])) { // i.e. "MM3", allow using other MMX registers as a value
+                    found += 2;
+                    int idx = strtol(found,&found,16);
+                    if (idx >= 0 && idx <= 7) {
+                        param[pi].u64[0] = reg_mmx[idx]->q;
+                        param[pi].u64[1] = 0;
+                        paramexist[pi] = true;
+                        paramfset[pi] = false;
+                        pi++;
+                    }
+                    else {
+                        paramexist[pi] = false;
+                        pi++;
+                    }
+                }
+                else if (lookslikefloat(found)) {
+                    paramf[pi] = strtod(found,&found);
+                    paramexist[pi] = true;
+                    paramfset[pi] = true;
+                    hasfloat = true;
+                    pi++;
+                }
+                else {
+                    // FIXME: GetHexValue has a 32-bit datatype limit and therefore is unsuitable for 64-bit constants
+                    bool parsed = false;
+                    uint32_t r = GetHexValue(found,found,&parsed);
+                    if (!parsed) return false;
+                    param[pi].u32[0] = (uint64_t)r;
+                    param[pi].u32[1] = 0;
+                    param[pi].u32[2] = 0;
+                    param[pi].u32[3] = 0;
+                    paramexist[pi] = true;
+                    paramfset[pi] = false;
+                    pi++;
+                }
+
+                while (*found == ' ') found++;
+
+                if (*found == ',') {
+                    found++;
+                    while (*found == ' ') found++;
+                }
+                else {
+                    break; // I guess that's the end of the value
+                }
+            }
+
+            /* if format wasn't specified, auto determine from number of parameters */
+            if (format == 'a') {
+                if (pi > 8) format = 'B';
+                else if (pi > 4) format = 'W';
+                else if (pi > 2) format = hasfloat ? 'S' : 'D';
+                else if (pi > 1) format = hasfloat ? 'F' : 'Q';
+                else format = 'X';
+            }
+
+            if (pi == 0) {
+                // um... I guess we're not setting anything, OK then.
+                return true;
+            }
+
+            while (pi < param_max) paramexist[pi++] = false;
+
+            if (format == 'B') {
+                for (unsigned int i=0;i < 16;i++) {
+                    if (paramexist[i]) fpu.xmmreg[which].u8[15-i] = param[i].u8[0];
+                }
+            }
+            else if (format == 'W') {
+                for (unsigned int i=0;i < 8;i++) {
+                    if (paramexist[i]) fpu.xmmreg[which].u16[7-i] = param[i].u16[0];
+                }
+            }
+            else if (format == 'S') {
+                for (unsigned int i=0;i < 4;i++) {
+                    if (paramexist[i]) {
+                        if (paramfset[i]) param[i].f32[0].v = (float)paramf[i]; /* which becomes u32[] */
+                        fpu.xmmreg[which].u32[3-i] = param[i].u32[0];
+                    }
+                }
+            }
+            else if (format == 'D') {
+                for (unsigned int i=0;i < 4;i++) {
+                    if (paramexist[i]) fpu.xmmreg[which].u32[3-i] = param[i].u32[0];
+                }
+            }
+            else if (format == 'F') {
+                for (unsigned int i=0;i < 2;i++) {
+                    if (paramexist[i]) {
+                        if (paramfset[i]) param[i].f64[0].v = paramf[i]; /* which becomes u64[] */
+                        fpu.xmmreg[which].u64[1-i] = param[i].u64[0];
+                    }
+                }
+            }
+            else if (format == 'Q') {
+                for (unsigned int i=0;i < 2;i++) {
+                    if (paramexist[i]) fpu.xmmreg[which].u64[1-i] = param[i].u64[0];
+                }
+            }
+            else if (format == 'X') {
+                if (paramexist[0]) fpu.xmmreg[which] = param[0];
+            }
+
+            DEBUG_PrintSSE(which,format);
+            return true;
+        }
+    }
+
+    if (command == "GUS") {
+        std::string subcommand;
+        {
+            char *start = found;
+            while (*found != 0 && *found != ' ') found++;
+            subcommand = std::string(start,(size_t)(found-start));
+            while (*found == ' ') found++;
+        }
+
+        if (subcommand.empty()) {
+            DEBUG_BeginPagedContent();
+            DEBUG_PrintGUS();
+            DEBUG_EndPagedContent();
+            return true;
+        }
+    }
+
+    if (command == "VRD") {
+        VGA_DebugRedraw();
+        return true;
+    }
+
+    if (command == "RTC") {
+        while (*found == ' ') found++;
+        command.clear(); // iostream >> command does not update "command" if there is no string there, so it's basically fancy scanf() then!
+        stream >> command;
+        while (*found != 0 && *found != ' ') found++;
+        while (*found == ' ') found++;
+
+        if (command == "") {
+            DEBUG_PrintRTC();
+            return true;
+        }
+    }
+
+    if (command == "VGA") {
+        while (*found == ' ') found++;
+        command.clear(); // iostream >> command does not update "command" if there is no string there, so it's basically fancy scanf() then!
+        stream >> command;
+        while (*found != 0 && *found != ' ') found++;
+        while (*found == ' ') found++;
+
+        if (IS_PC98_ARCH) {
+            DEBUG_ShowMsg("VGA debugger commands not available in PC-98 mode");
+            return false;
+        }
+
+	if (command == "DS") {
+		std::string cmd2;
+		while (*found == ' ') found++;
+		stream >> cmd2;
+		while (*found != 0 && *found != ' ') found++;
+		while (*found == ' ') found++;
+
+		if (cmd2 == "START") {
+			bool sum = false;
+			if (*found == '+') { sum = true; found++; }
+			VGA_DebugOverrideStart(strtoul(found,NULL,16/*hexadecimal*/),sum);
+			VGA_DebugRedraw();
+		}
+		else if (cmd2 == "X") {
+			VGA_ResetDebugOverrides();
+			VGA_DebugRedraw();
+		}
+		else {
+			DEBUG_ShowMsg("Unknown VGA debug command");
+			return false;
+		}
+	}
+	else if (command == "FONTDUMP") { // Dump font RAM to file
+		/* Rule: If the file extension is .BIN, write the entire contents of bitplane 2 where the font resides (64KB).
+		 *       If the file extension is .BMP, write only the visible font characters in a neat 8x8 (256) matrix.
+		 *       If you run this when EGA/VGA graphics are active, you will get "jibberish" based on the graphics on
+		 *       screen, and that is your fault.
+		 * TODO: VGA 512-char mode? */
+		if (IS_PC98_ARCH) {
+			LOG_MSG("Command not available in PC-98 mode");
+			return false;
+		}
+		else if (!IS_EGAVGA_ARCH) {
+			LOG_MSG("Command requires EGA, VGA, or SVGA machine type");
+			return false;
+		}
+		else {
+			std::string filename;
+			const char *fext;
+
+			while (*found == ' ') found++;
+			while (*found != 0 && *found != ' ') filename += *found++;
+			while (*found == ' ') found++;
+
+			/* Possible parameters following the filename here */
+
+			fext = (const char*)strrchr(filename.c_str(),'.');
+			if (fext == NULL) fext = "";
+
+			if (!strcasecmp(fext,".bin")) {
+				VGA_DumpFontRamBIN(filename.c_str());
+			}
+			else if (!strcasecmp(fext,".bmp")) {
+				VGA_DumpFontRamBMP(filename.c_str());
+			}
+			else {
+				LOG_MSG("Unknown file extension '%s' in '%s'. Please use .BIN or .BMP",fext,filename.c_str());
+				return false;
+			}
+		}
+	}
+	else if (command == "CRTC") {
+            DEBUG_ShowMsg("VGA CRTC info: index=%02xh readonly=%u",vga.crtc.index,vga.crtc.read_only?1:0);
+            DEBUG_ShowMsg("htotal=%02xh hdend=%02xh strhb=%02xh endhb=%02xh strrt=%02xh endrt=%02xh",
+                vga.crtc.horizontal_total,              vga.crtc.horizontal_display_end,
+                vga.crtc.start_horizontal_blanking,     vga.crtc.end_horizontal_blanking,
+                vga.crtc.start_horizontal_retrace,      vga.crtc.end_horizontal_retrace);
+            DEBUG_ShowMsg("vtotal=%02xh overflow=%02xh prerwscn=%02xh maxscnl=%02xh offset=%02xh",
+                vga.crtc.vertical_total,                vga.crtc.overflow,
+                vga.crtc.preset_row_scan,               vga.crtc.maximum_scan_line,
+                vga.crtc.offset);
+            DEBUG_ShowMsg("curs-st=%02xh curs-en=%02xh start-addr=%02x%02xh curs-loc=%02x%02xh",
+                vga.crtc.cursor_start,                  vga.crtc.cursor_end,
+                vga.crtc.start_address_high,            vga.crtc.start_address_low,
+                vga.crtc.cursor_location_high,          vga.crtc.cursor_location_low);
+            DEBUG_ShowMsg("strvrt=%02xh endvrt=%02xh vdend=%02xh underline=%02xh modectrl=%02xh",
+                vga.crtc.vertical_retrace_start,        vga.crtc.vertical_retrace_end,
+                vga.crtc.vertical_display_end,          vga.crtc.underline_location,
+                vga.crtc.mode_control);
+            DEBUG_ShowMsg("strvhb=%02xh endvhb=%02xh linecomp=%02xh",
+                vga.crtc.start_vertical_blanking,       vga.crtc.end_vertical_blanking,
+                vga.crtc.line_compare);
+        }
+        else if (command == "GC") {
+            DEBUG_ShowMsg("VGA Graphics controller info: index=%02xh setreset=%02xh",vga.gfx.index,vga.gfx.set_reset);
+            DEBUG_ShowMsg("enablesetreset=%02xh color-comp=%02xh data-rotate=%02xh rdmapsel=%02xh",
+                vga.gfx.enable_set_reset,   vga.gfx.color_compare,  vga.gfx.data_rotate,
+                vga.gfx.read_map_select);
+            DEBUG_ShowMsg("mode=%02xh misc=%02xh color-dont-care=%02xh bitmask=%02xh",
+                vga.gfx.mode,               vga.gfx.miscellaneous,  vga.gfx.color_dont_care,
+                vga.gfx.bit_mask);
+        }
+        else if (command == "DAC") {
+            // FIXME: Remove this var, use vga.dac.bits == 8 instead!
+            extern bool vga_8bit_dac;
+
+            DEBUG_ShowMsg("VGA DAC info: bits=%u pel_mask=%02xh pel_index[RGB]=%02xh",
+                vga_8bit_dac ? 8 : 6,//FIXME
+                vga.dac.pel_mask,       vga.dac.pel_index);
+            DEBUG_ShowMsg("state=%02xh write_index=%02xh read_index=%02xh first_changed=%u",
+                vga.dac.state,          vga.dac.write_index,
+                vga.dac.read_index,     (unsigned int)vga.dac.first_changed);
+            DEBUG_ShowMsg("hidac_counter=%u reg02=%02xh",
+                vga.dac.hidac_counter,  vga.dac.reg02);
+        }
+        else if (command == "DACPAL") {
+            std::string cpptmp;
+            char tmp[64];
+
+            DEBUG_BeginPagedContent();
+
+            DEBUG_ShowMsg("VGA DAC palette (RGB):");
+            for (unsigned int i=0;i < 256;i += 8) {
+                sprintf(tmp,"%02x: ",i);
+                cpptmp = tmp;
+
+                for (unsigned int c=0;c < 8;c++) {
+                    sprintf(tmp,"%02x%02x%02x%c",
+                        vga.dac.rgb[i+c].red,
+                        vga.dac.rgb[i+c].green,
+                        vga.dac.rgb[i+c].blue,
+                        c == 3 ? '-' : ' '
+                    );
+                    cpptmp += tmp;
+                }
+
+                DEBUG_ShowMsg("%s",cpptmp.c_str());
+            }
+
+            DEBUG_EndPagedContent();
+        }
+        else if (command == "SEQ") {
+            DEBUG_ShowMsg("VGA Sequencer info: index=%02xh",vga.seq.index);
+            DEBUG_ShowMsg("reset=%02xh clockmode=%02xh map_mask=%02xh charmapsel=%02xh memmode=%02xh",
+                vga.seq.reset,      vga.seq.clocking_mode,      vga.seq.map_mask,
+                vga.seq.character_map_select,                   vga.seq.memory_mode);
+        }
+        else if (command == "AC") {
+            std::string cpptmp;
+            char tmp[64];
+
+            DEBUG_ShowMsg("VGA Attribute Controller info: attrindexmode=%u",vga.internal.attrindex?1:0);
+            DEBUG_ShowMsg("mode_control=%02xh horz-pel-pan=%02xh overscan-color=%02xh",
+                vga.attr.mode_control,  vga.attr.horizontal_pel_panning,
+                vga.attr.overscan_color);
+            DEBUG_ShowMsg("color-plane-en=%02xh color-select=%02xh index=%02xh",
+                vga.attr.color_plane_enable,    vga.attr.color_select,  vga.attr.index);
+            DEBUG_ShowMsg("disabled-by-index=%u disabled-by-idx1-bit5=%u index-written=%u",
+                (vga.attr.disabled & 1) ? 1 : 0,
+                (vga.attr.disabled & 2) ? 1 : 0,
+                vga.internal.attrindex);
+
+            cpptmp = " ";
+            for (unsigned int i=0;i < 16;i++) {
+                sprintf(tmp,"%02x%c",vga.attr.palette[i],((i&3) == 3 && i != 15) ? '-' : ' ');
+                cpptmp += tmp;
+            }
+
+            DEBUG_ShowMsg("palette={%s}",cpptmp.c_str());
+        }
+        else if (command == "DRAW") {
+            DEBUG_ShowMsg("VGA draw info: resizing=%u width=%lu height=%lu blocks=%lu",
+                vga.draw.resizing?1:0,(unsigned long)vga.draw.width,(unsigned long)vga.draw.height,(unsigned long)vga.draw.blocks);
+            DEBUG_ShowMsg("address=%lxh panning=%lu bytes-skip=%lu lin-mask=%lx pln-mask=%lx",
+                (unsigned long)vga.draw.address,(unsigned long)vga.draw.panning,(unsigned long)vga.draw.bytes_skip,
+                (unsigned long)vga.draw.linear_mask,(unsigned long)vga.draw.planar_mask);
+            DEBUG_ShowMsg("addr-add=%lxh line-length=%lu addrline-total=%lu addrline=%lu",
+                (unsigned long)vga.draw.address_add,(unsigned long)vga.draw.line_length,
+                (unsigned long)vga.draw.address_line_total,(unsigned long)vga.draw.address_line);
+            DEBUG_ShowMsg("line-total=%lu vblank-skip=%lu lines-done=%lu split-line=%lu",
+                (unsigned long)vga.draw.lines_total,(unsigned long)vga.draw.vblank_skip,
+                (unsigned long)vga.draw.lines_done,(unsigned long)vga.draw.split_line);
+            DEBUG_ShowMsg("byte-pan-shft=%lu render-stop=%lu render-max=%lu scrn-ratio=%.3f",
+                (unsigned long)vga.draw.byte_panning_shift,(unsigned long)vga.draw.render_step,
+                (unsigned long)vga.draw.render_max,vga.draw.screen_ratio);
+            DEBUG_ShowMsg("blinking=%lu blink=%u char9dot=%u has-split=%u vret-trig=%u",
+                (unsigned long)vga.draw.blinking,vga.draw.blink?1:0,
+                vga.draw.char9dot?1:0,vga.draw.has_split?1:0,
+                vga.draw.vret_triggered?1:0);
+            DEBUG_ShowMsg("bpp=%lu curs-addr=%lxh curs-s=%u curs-e=%u curs-c=%u curs-d=%u curs-en=%u",
+                (unsigned long)vga.draw.bpp,
+                (unsigned long)vga.draw.cursor.address,
+                vga.draw.cursor.sline,
+                vga.draw.cursor.eline,
+                vga.draw.cursor.count,
+                vga.draw.cursor.delay,
+                vga.draw.cursor.enabled);
+// TODO: Remove vga.draw.refresh, appears to be unused
+        }
+        else if (command == "MODE") {
+            DEBUG_ShowMsg("VGA mode info:");
+            DEBUG_ShowMsg("mode=%s vref=%.3fHz href=%.3fHz chrclk=%.3fHz dotclk=%.3fHz",
+                mode_texts[vga.mode],1000.0/vga.draw.delay.vtotal,1000.0/vga.draw.delay.htotal,
+                vga.draw.clock,vga.draw.oscclock);
+            DEBUG_ShowMsg("disp-start=%lxh real-start=%lxh retrace=%u scanlen=%lu cursor-start=%lxh",
+                (unsigned long)vga.config.display_start,
+                (unsigned long)vga.config.real_start,
+                vga.config.retrace?1:0,
+                (unsigned long)vga.config.scan_len,
+                (unsigned long)vga.config.cursor_start);
+            DEBUG_ShowMsg("line-compare=%lu chained=%u compat-chain4=%u pel-pan=%u hline-skip=%u",
+                (unsigned long)vga.config.line_compare,
+                vga.config.chained,
+                (unsigned int)vga.config.compatible_chain4,
+                (unsigned int)vga.config.pel_panning,
+                (unsigned int)vga.config.hlines_skip);
+            DEBUG_ShowMsg("byte-skip=%u addr-shift=%u rd-mode=%u wr-mode=%u rdmap-sel=%u",
+                (unsigned int)vga.config.bytes_skip,
+                (unsigned int)vga.config.addr_shift,
+                (unsigned int)vga.config.read_mode,
+                (unsigned int)vga.config.write_mode,
+                (unsigned int)vga.config.read_map_select);
+            DEBUG_ShowMsg("col-dont-care=%u color-compare=%u data-rotate=%u raster-op=%02xh",
+                (unsigned int)vga.config.color_dont_care,
+                (unsigned int)vga.config.color_compare,
+                (unsigned int)vga.config.data_rotate,
+                (unsigned int)vga.config.raster_op);
+            DEBUG_ShowMsg("fbmsk=%x fmmsk=%x fnmmsk=%x fsr=%x fnesr=%x fesr=%x feasr=%x",
+                vga.config.full_bit_mask,
+                vga.config.full_map_mask,
+                vga.config.full_not_map_mask,
+                vga.config.full_set_reset,
+                vga.config.full_not_enable_set_reset,
+                vga.config.full_enable_set_reset,
+                vga.config.full_enable_and_set_reset);
+	    {
+		    std::string s;
+
+		    if (vga.complexity.flags & VGACMPLX_MAP_MASK) s += "mapmask|";
+		    if (vga.complexity.flags & VGACMPLX_NON_EXTENDED) s += "nonextend|";
+		    if (vga.complexity.flags & VGACMPLX_ODDEVEN) s += "oddeven|";
+		    if (vga.complexity.flags & VGACMPLX_BITMASK) s += "bitmask|";
+		    if (vga.complexity.flags & VGACMPLX_COLORDONTCARE) s += "clrdontcare|";
+		    if (vga.complexity.flags & VGACMPLX_WRITEMODE) s += "wrmode|";
+		    if (vga.complexity.flags & VGACMPLX_READMODE) s += "rdmode|";
+		    if (vga.complexity.flags & VGACMPLX_ROPROT) s += "roprot|";
+		    if (vga.complexity.flags & VGACMPLX_SETRESET) s += "setreset|";
+		    DEBUG_ShowMsg("complexity-flags=0x%lx=%s",(unsigned long)vga.complexity.flags,s.c_str());
+	    }
+        }
+        else {
+            return false;
+        }
+
+        return true;
+   }
+
+    if (command == "PC98") {
+        stream >> command;
+
+        if (!IS_PC98_ARCH) {
+            DEBUG_ShowMsg("PC-98 debugger commands not available except in PC-98 mode");
+            return false;
+        }
+
+        if (command == "MODE") {
+            DEBUG_ShowMsg("Mode info:");
+            DEBUG_ShowMsg("mode=%s vref=%.3fHz href=%.3fHz chrclk=%.3fHz dotclk=%.3fHz",
+                mode_texts[vga.mode],1000.0/vga.draw.delay.vtotal,1000.0/vga.draw.delay.htotal,
+                vga.draw.clock,vga.draw.oscclock);
+        }
+        else if (command == "DACPAL") {
+            std::string cpptmp;
+            char tmp[64];
+
+            DEBUG_BeginPagedContent();
+
+            cpptmp = "Current analog palette index: ";
+            sprintf(tmp,"%02xh\n",pc98_16col_analog_rgb_palette_index);
+            cpptmp += tmp;
+
+            DEBUG_ShowMsg("Digital 8-color DAC palette (RGB):");
+            for (unsigned int i=0;i < 8;i += 8) {
+                sprintf(tmp,"%02x: ",i);
+                cpptmp = tmp;
+
+                for (unsigned int c=0;c < 8;c++) {
+                    sprintf(tmp,"%01x",pc98_pal_digital[i+c]);
+                    cpptmp += tmp;
+                }
+
+                DEBUG_ShowMsg("%s",cpptmp.c_str());
+            }
+
+            DEBUG_ShowMsg("Analog 16-color DAC palette (RGB):");
+            for (unsigned int i=0;i < 16;i += 8) {
+                sprintf(tmp,"%02x: ",i);
+                cpptmp = tmp;
+
+                for (unsigned int c=0;c < 8;c++) {
+                    sprintf(tmp,"%01x%01x%01x%c",
+                        pc98_pal_analog[((i+c)*3)+1], /* R */
+                        pc98_pal_analog[((i+c)*3)+0], /* G */
+                        pc98_pal_analog[((i+c)*3)+2], /* B */
+                        c == 3 ? '-' : ' '
+                    );
+                    cpptmp += tmp;
+                }
+
+                DEBUG_ShowMsg("%s",cpptmp.c_str());
+            }
+
+            DEBUG_ShowMsg("VGA DAC palette (RGB):");
+            for (unsigned int i=0;i < 256;i += 8) {
+                sprintf(tmp,"%02x: ",i);
+                cpptmp = tmp;
+
+                for (unsigned int c=0;c < 8;c++) {
+                    sprintf(tmp,"%02x%02x%02x%c",
+                        pc98_pal_vga[((i+c)*3)+1], /* R */
+                        pc98_pal_vga[((i+c)*3)+0], /* G */
+                        pc98_pal_vga[((i+c)*3)+2], /* B */
+                        c == 3 ? '-' : ' '
+                    );
+                    cpptmp += tmp;
+                }
+
+                DEBUG_ShowMsg("%s",cpptmp.c_str());
+            }
+
+            DEBUG_EndPagedContent();
+        }
+        else if (command == "GRAPHICS") {
+            const auto &gdc = pc98_gdc[GDC_SLAVE];
+            std::string cpptmp;
+
+            cpptmp.clear();
+            if (gdc_analog) {
+                if (pc98_gdc_vramop & (1 << VOPBIT_VGA))
+                    cpptmp += "'256-color packed' ";
+                else
+                    cpptmp += "'16-color planar' ";
+            }
+            else {
+                cpptmp += "'8-color planar' ";
+            }
+
+            if (egc_enable_enable) /* Port 6Ah, 0x06/0x07 to enable EGC enable commands 0x04/0x05 */
+                cpptmp += "EGC-ENABL ";
+            if (pc98_gdc_vramop & (1 << VOPBIT_EGC)) /* Port 6Ah, 0x04/0x05 */
+                cpptmp += "EGC ";
+            if (pc98_gdc_vramop & (2 << VOPBIT_GRCG)) /* Port 7Ch, bits [7:6]. bit 7 (2 << VOPBIT_GRCG) is the enable. */
+                cpptmp += "GRCG ";
+
+            if (gdc.display_enable)
+                cpptmp += "ENABLED ";
+            else
+                cpptmp += "DISABLED ";
+
+            if (gdc.doublescan) {
+                if (pc98_graphics_hide_odd_raster_200line)
+                    cpptmp += "200-LINE-EVEN-SCAN ";
+                else
+                    cpptmp += "DOUBLESCAN ";
+            }
+
+            if (pc98_pegc_linear_framebuffer_enabled())
+                cpptmp += "PEGC-LFB ";
+
+            if (pc98_gdc_vramop & (1 << VOPBIT_PEGC_PLANAR))
+                cpptmp += "256-PLANAR ";
+
+            DEBUG_ShowMsg("PC-98 graphics mode: %s",cpptmp.c_str());
+
+            /*--------------------*/
+
+            cpptmp.clear();
+            DEBUG_ShowMsg("PC-98 page display: cpu=%u display-pending=%u display-active=%u pitch=%u",
+                    (pc98_gdc_vramop & (1 << VOPBIT_ACCESS))?1:0,
+                    GDC_display_plane_pending,
+                    GDC_display_plane,
+                    gdc.display_pitch);
+
+            /*--------------------*/
+
+            cpptmp.clear();
+            DEBUG_ShowMsg("PC-98 status: gdc5mhz=%u vsync-int-trig=%u rowheight=%u lines-drawn=%u",
+                gdc_5mhz_mode,GDC_vsync_interrupt,gdc.row_height,(unsigned int)vga.draw.lines_done);
+            DEBUG_ShowMsg("  cur-row-line=%u cur-scan=0x%x cur-partition=%u/%u part-remline=%u adw=%u",
+                gdc.row_line,gdc.scan_address,gdc.display_partition,gdc.display_partition_mask+1,gdc.display_partition_rem_lines,gdc.active_display_words_per_line);
+            DEBUG_ShowMsg("  vram-bound=%uKB monomode=%u",
+                pc98_256kb_boundary?256:128,pc98_monochrome_mode);
+
+            /*--------------------*/
+
+            cpptmp.clear();
+            {
+                char tmp[16];
+                for (unsigned int i=0;i < 16;i++) {
+                    sprintf(tmp,"%02x%c",gdc.param_ram[i],((i&3) == 3 && i != 15) ? '-' : ' ');
+                    cpptmp += tmp;
+                }
+            }
+            DEBUG_ShowMsg("PC-98 GDC PRAM: wptr=%u %s",gdc.param_ram_wptr,cpptmp.c_str());
+
+            /*---------------------*/
+            cpptmp.clear();
+            DEBUG_ShowMsg("PC-98 GRCG: active=%u mode=%s tilecount=%u modereg(7Ch)=%02xh",
+                (pc98_gdc_vramop & (2 << VOPBIT_GRCG))?1:0,
+                (pc98_gdc_vramop & (1 << VOPBIT_GRCG))?"Read/Modify/Write":"TCR/TDW",
+                pc98_gdc_tile_counter,
+                pc98_gdc_modereg);
+
+            /*---------------------*/
+            cpptmp.clear();
+            DEBUG_ShowMsg("PC-98 GRCG tiles: [%02x %02x] [%02x %02x] [%02x %02x] [%02x %02x]",
+                pc98_gdc_tiles[0].b[0],
+                pc98_gdc_tiles[0].b[1],
+                pc98_gdc_tiles[1].b[0],
+                pc98_gdc_tiles[1].b[1],
+                pc98_gdc_tiles[2].b[0],
+                pc98_gdc_tiles[2].b[1],
+                pc98_gdc_tiles[3].b[0],
+                pc98_gdc_tiles[3].b[1]);
+        }
+        else if (command == "TEXT") {
+            const auto &gdc = pc98_gdc[GDC_MASTER];
+            std::string cpptmp;
+
+            cpptmp.clear();
+            if (gdc.display_enable)
+                cpptmp += "ENABLED ";
+            else
+                cpptmp += "DISABLED ";
+
+            if (gdc.doublescan)
+                cpptmp += "DOUBLESCAN ";
+
+            if (pc98_attr4_graphic)
+                cpptmp += "SIMPLE-GRPH ";
+            else
+                cpptmp += "VERT-LINE ";
+
+            DEBUG_ShowMsg("PC-98 text mode: %s",cpptmp.c_str());
+
+            /*--------------------*/
+
+            cpptmp.clear();
+            DEBUG_ShowMsg("PC-98 display/cursor: pitch=%u curs-en=%u curs-blink=%u curs-blinkrate=%u",
+                gdc.display_pitch,
+                gdc.cursor_enable,
+                gdc.cursor_blink,
+                gdc.cursor_blink_rate);
+
+            DEBUG_ShowMsg("  curs-blink-count=%u curs-blink-state=%u/4 crt-mode=%u",
+                gdc.cursor_blink_count,
+                gdc.cursor_blink_state,
+                pc98_crt_mode?1:0);
+
+            /*--------------------*/
+
+            cpptmp.clear();
+            DEBUG_ShowMsg("PC-98 status: gdc5mhz=%u vsync-int-trig=%u rowheight=%u lines-drawn=%u pitch=%u",
+                gdc_5mhz_mode,GDC_vsync_interrupt,gdc.row_height,(unsigned int)vga.draw.lines_done,gdc.display_pitch);
+            DEBUG_ShowMsg("  cur-row-line=%u cur-scan=0x%x cur-partition=%u/%u part-remline=%u adw=%u",
+                gdc.row_line,gdc.scan_address,gdc.display_partition,gdc.display_partition_mask+1,gdc.display_partition_rem_lines,gdc.active_display_words_per_line);
+
+            /*--------------------*/
+
+            cpptmp.clear();
+            {
+                char tmp[16];
+                for (unsigned int i=0;i < 16;i++) {
+                    sprintf(tmp,"%02x%c",gdc.param_ram[i],((i&3) == 3 && i != 15) ? '-' : ' ');
+                    cpptmp += tmp;
+                }
+            }
+            DEBUG_ShowMsg("PC-98 GDC PRAM: wptr=%u %s",gdc.param_ram_wptr,cpptmp.c_str());
+
+            /*--------------------*/
+
+            DEBUG_ShowMsg("PC-98 CG raster: row-scan=[start=%u/32 end-incl=%u/32] blank-at-in-charcell=%u/32",
+                    pc98_text_first_row_scanline_start,
+                    pc98_text_first_row_scanline_end,
+                    pc98_text_row_scanline_blank_at);
+
+            DEBUG_ShowMsg("PC-98 CG scrollregion: countstart=%u char-rows=%u lines=%u",
+                    pc98_text_row_scroll_count_start,
+                    pc98_text_row_scroll_num_lines,
+                    pc98_text_row_scroll_lines);
+        }
+        else if (command == "CGIO") {
+            DEBUG_ShowMsg("PC-98 CG I/O port state (A1h-A9h odd): char-row=%u char-code=0x%04x",
+                    a1_font_char_offset,
+                    a1_font_load_addr);
+        }
+        else if (command == "EGC") {
+            DEBUG_ShowMsg("PC-98 EGC Raw registers:");
+            DEBUG_ShowMsg("  4A0h even: %04xh %04xh %04xh %04xh",
+                pc98_egc_raw_values[0],
+                pc98_egc_raw_values[1],
+                pc98_egc_raw_values[2],
+                pc98_egc_raw_values[3]);
+            DEBUG_ShowMsg("  4A8h even: %04xh %04xh %04xh %04xh bitplane-access=%02xh",
+                pc98_egc_raw_values[4],
+                pc98_egc_raw_values[5],
+                pc98_egc_raw_values[6],
+                pc98_egc_raw_values[7],
+                pc98_egc_access);
+            DEBUG_ShowMsg("  bg-color=%02xh bgcm=[%02xh %02xh] [%02xh %02xh] [%02xh %02xh] [%02xh %02xh]",
+                pc98_egc_background_color,
+                pc98_egc_bgcm[0].b[0],
+                pc98_egc_bgcm[0].b[1],
+                pc98_egc_bgcm[1].b[0],
+                pc98_egc_bgcm[1].b[1],
+                pc98_egc_bgcm[2].b[0],
+                pc98_egc_bgcm[2].b[1],
+                pc98_egc_bgcm[3].b[0],
+                pc98_egc_bgcm[3].b[1]);
+            DEBUG_ShowMsg("  fg-color=%02xh fgcm=[%02xh %02xh] [%02xh %02xh] [%02xh %02xh] [%02xh %02xh]",
+                pc98_egc_foreground_color,
+                pc98_egc_fgcm[0].b[0],
+                pc98_egc_fgcm[0].b[1],
+                pc98_egc_fgcm[1].b[0],
+                pc98_egc_fgcm[1].b[1],
+                pc98_egc_fgcm[2].b[0],
+                pc98_egc_fgcm[2].b[1],
+                pc98_egc_fgcm[3].b[0],
+                pc98_egc_fgcm[3].b[1]);
+            DEBUG_ShowMsg("  fgc-select=%d=%s lead-plane=%u srcmask=[%02xh %02xh]",
+                pc98_egc_fgc,
+                egc_fgc_modes[pc98_egc_fgc],
+                pc98_egc_lead_plane,
+                pc98_egc_srcmask[0],pc98_egc_srcmask[1]);
+            DEBUG_ShowMsg("  mask=[%02xh %02xh] mask-effective=[%02xh %02xh] ROP=%02xh",
+                pc98_egc_mask[0],pc98_egc_mask[1],
+                pc98_egc_maskef[0],pc98_egc_maskef[1],
+                pc98_egc_rop);
+            DEBUG_ShowMsg("  compare-lead-plane=%u lightsource=%u shiftinput=%u regload=%u",
+                pc98_egc_compare_lead,
+                pc98_egc_lightsource,
+                pc98_egc_shiftinput,
+                pc98_egc_regload);
+            DEBUG_ShowMsg("  shift-desc=%u shf-destbit=%u shf-srcbit=%u shf-length=%u",
+                pc98_egc_shift_descend,
+                pc98_egc_shift_destbit,
+                pc98_egc_shift_srcbit,
+                pc98_egc_shift_length);
+            DEBUG_ShowMsg("  %s",
+                pc98_egc_shift_debug_status().c_str());
+        }
+        else {
+            return false;
+        }
+
+        return true;
+    }
+
+    if (command == "EMU") {
+        stream >> command;
+
+        if (command == "MEM") LogEMUMem();
+        else if (command == "MACHINE") LogEMUMachine();
+        else return false;
+
+        return true;
+    }
+
+    if (command == "CALLBACKS") {
+        DEBUG_BeginPagedContent();
+
+        void DBG_CALLBACK_Dump(void);
+        DBG_CALLBACK_Dump();
+
+        DEBUG_EndPagedContent();
+        return true;
+    }
+
+    if (command == "INP" || command == "INB") {
+        uint16_t port = (uint16_t)GetHexValue(found,found);
+        uint8_t r = IO_ReadB(port);
+        DEBUG_ShowMsg("Result: %x",(unsigned int)r);
+        return true;
+    }
+
+    if (command == "INW") {
+        uint16_t port = (uint16_t)GetHexValue(found,found);
+        uint16_t r = IO_ReadW(port);
+        DEBUG_ShowMsg("Result: %x",(unsigned int)r);
+        return true;
+    }
+
+    if (command == "IND") {
+        uint16_t port = (uint16_t)GetHexValue(found,found);
+        uint32_t r = IO_ReadD(port);
+        DEBUG_ShowMsg("Result: %x",(unsigned int)r);
+        return true;
+    }
+
+    if (command == "OUTP" || command == "OUTB") {
+        uint16_t port = (uint16_t)GetHexValue(found,found);
+        uint8_t r = (uint8_t)GetHexValue(found,found);
+        IO_WriteB(port,r);
+        return true;
+    }
+
+    if (command == "OUTW") {
+        uint16_t port = (uint16_t)GetHexValue(found,found);
+        uint16_t r = (uint16_t)GetHexValue(found,found);
+        IO_WriteW(port,r);
+        return true;
+    }
+
+    if (command == "OUTD") {
+        uint16_t port = (uint16_t)GetHexValue(found,found);
+        uint32_t r = GetHexValue(found,found);
+        IO_WriteD(port,r);
+        return true;
+    }
 
 	if (command == "GDT") {LogGDT(); return true;}
 
@@ -1294,51 +4231,110 @@ bool ParseCommand(char* str) {
 
 	if (command == "CPU") {LogCPUInfo(); return true;}
 
+	if (command == "FPU") {LogFPUInfo(); return true;}
+
 	if (command == "INTVEC") {
 		if (found[0] != 0) {
 			OutputVecTable(found);
 			return true;
 		}
-	};
+	}
 
 	if (command == "INTHAND") {
 		if (found[0] != 0) {
-			Bit8u intNr = (Bit8u)GetHexValue(found,found);
+			uint8_t intNr = (uint8_t)GetHexValue(found,found);
 			DEBUG_ShowMsg("DEBUG: Set code overview to interrupt handler %X\n",intNr);
-			codeViewData.useCS	= mem_readw(intNr*4+2);
-			codeViewData.useEIP = mem_readw(intNr*4);
+            if (cpu.pmode) {
+                Descriptor gate;
+                if (cpu.idt.GetDescriptor((Bitu)intNr<<3u,gate)) {
+                    codeViewData.useCS	= (uint16_t)gate.GetSelector();
+                    codeViewData.useEIP = (uint32_t)gate.GetOffset();
+                }
+                else {
+                    DEBUG_ShowMsg("INTHAND unable to retrieve vector");
+                }
+            }
+            else {
+                codeViewData.useCS	= mem_readw(intNr*4u+2u);
+                codeViewData.useEIP = mem_readw(intNr*4u);
+            }
 			codeViewData.cursorPos = 0;
 			return true;
 		}
-	};
+	}
 
 	if(command == "EXTEND") { //Toggle additional data.
 		showExtend = !showExtend;
 		return true;
-	};
+	}
 
 	if(command == "TIMERIRQ") { //Start a timer irq
 		DEBUG_RaiseTimerIrq(); 
 		DEBUG_ShowMsg("Debug: Timer Int started.\n");
 		return true;
-	};
+	}
 
+	if(command == "TIME") { //Current time
+		command.clear();
+		stream >> command;
+        char c=dos.tables.country[13], c1, c2;
+        uint32_t hour, min, sec;
+        if (command != "" && sscanf(command.c_str(),"%u%c%u%c%u",&hour,&c1,&min,&c2,&sec) == 5 && c1==c && c2==c && hour < 24 && min < 60 && sec < 60) {
+            uint32_t ticks=(uint32_t)(((double)(hour*3600+min*60+sec+0.2))*18.206481481);
+            mem_writed(BIOS_TIMER,ticks);
+        }
+        uint32_t ticks=mem_readd(BIOS_TIMER);
+        uint8_t add=mem_readb(BIOS_24_HOURS_FLAG);
+        mem_writeb(BIOS_24_HOURS_FLAG,0); // reset the "flag"
+        uint16_t cx=(uint16_t)(ticks >> 16u), dx=(uint16_t)(ticks & 0xffff);
+        if (add) DOS_AddDays(add);
+        ticks=((Bitu)cx<<16)|dx;
+        Bitu time=(Bitu)((100.0/((double)PIT_TICK_RATE/65536.0)) * (double)ticks);
+        time/=100;
+        sec=(uint8_t)((Bitu)time % 60); // seconds
+        time/=60;
+        min=(uint8_t)((Bitu)time % 60); // minutes
+        time/=60;
+        hour=(uint8_t)((Bitu)time % 24); // hours
+        DEBUG_ShowMsg("Internal time: %u%c%02u%c%02u\n",hour,c,min,c,sec);
+		return true;
+	}
+
+	if(command == "DATE") { //Current date
+		command.clear();
+		stream >> command;
+        char c=dos.tables.country[11], c1, c2;
+        uint32_t year,month,day;
+        int n = dos.tables.country[0]==1?sscanf(command.c_str(),"%u%c%u%c%u",&day,&c1,&month,&c2,&year):(dos.tables.country[0]==2?sscanf(command.c_str(),"%u%c%u%c%u",&year,&c1,&month,&c2,&day):sscanf(command.c_str(),"%u%c%u%c%u",&month,&c1,&day,&c2,&year));
+        if (command != "" && n == 5 && c1==c && c2==c && year>=1980 && month && month<=12 && day && (day<=GetMonthDays(month)||(month==2&&year%4==0&&day==29))) {
+            dos.date.year=year;
+            dos.date.month=month;
+            dos.date.day=day;
+        }
+//      uint32_t ticks=mem_readd(BIOS_TIMER); // unused
+        uint8_t add=mem_readb(BIOS_24_HOURS_FLAG);
+        mem_writeb(BIOS_24_HOURS_FLAG,0); // reset the "flag"
+        if (add) DOS_AddDays(add);
+        DEBUG_ShowMsg("Internal date: %s\n", FormatDate(dos.date.year, dos.date.month, dos.date.day));
+		return true;
+	}
 
 #if C_HEAVY_DEBUG
 	if (command == "HEAVYLOG") { // Create Cpu log file
 		logHeavy = !logHeavy;
 		DEBUG_ShowMsg("DEBUG: Heavy cpu logging %s.\n",logHeavy?"on":"off");
 		return true;
-	};
+	}
 
 	if (command == "ZEROPROTECT") { //toggle zero protection
 		zeroProtect = !zeroProtect;
 		DEBUG_ShowMsg("DEBUG: Zero code execution protection %s.\n",zeroProtect?"on":"off");
 		return true;
-	};
+	}
 
 #endif
 	if (command == "HELP" || command == "?") {
+		DEBUG_BeginPagedContent();
 		DEBUG_ShowMsg("Debugger commands (enter all values in hex or as register):\n");
 		DEBUG_ShowMsg("Commands------------------------------------------------\n");
 		DEBUG_ShowMsg("BP     [segment]:[offset] - Set breakpoint.\n");
@@ -1353,37 +4349,65 @@ bool ParseCommand(char* str) {
 		DEBUG_ShowMsg("BPLIST                    - List breakpoints.\n");
 		DEBUG_ShowMsg("BPDEL  [bpNr] / *         - Delete breakpoint nr / all.\n");
 		DEBUG_ShowMsg("C / D  [segment]:[offset] - Set code / data view address.\n");
+		DEBUG_ShowMsg("DV [addr]                 - Set data view to linear (virtual) address\n");
+		DEBUG_ShowMsg("DP [addr]                 - Set data view to physical address\n");
 		DEBUG_ShowMsg("DOS MCBS                  - Show Memory Control Block chain.\n");
+		DEBUG_ShowMsg("DOS KERN                  - Show DOS kernel memory blocks.\n");
+		DEBUG_ShowMsg("DOS XMS                   - Show XMS memory handles.\n");
+		DEBUG_ShowMsg("DOS EMS                   - Show EMS memory handles.\n");
+		DEBUG_ShowMsg("DOS FNKEY                 - Show PC-98 FnKey mapping.\n");
+		DEBUG_ShowMsg("BIOS MEM                  - Show BIOS memory blocks.\n");
+		DEBUG_ShowMsg("CALLBACKS                 - Show callbacks of interrupts.\n");
 		DEBUG_ShowMsg("INT [nr] / INTT [nr]      - Execute / Trace into interrupt.\n");
+		DEBUG_ShowMsg("MEMREAD <seg>:<off> <len> - Read 1-256 conventional RAM bytes (external).\n");
+		DEBUG_ShowMsg("STEPIN                    - Execute exactly one instruction, then stop.\n");
 #if C_HEAVY_DEBUG
-		DEBUG_ShowMsg("LOG [num]                 - Write cpu log file.\n");
-		DEBUG_ShowMsg("LOGS/LOGL/LOGC [num]      - Write short/long/cs:ip-only cpu log file.\n");
-		DEBUG_ShowMsg("HEAVYLOG                  - Enable/Disable automatic cpu log when DOSBox exits.\n");
+		DEBUG_ShowMsg("LOG [num]                 - Write CPU log file.\n");
+		DEBUG_ShowMsg("LOGS/LOGL/LOGC [num]      - Write short/long/cs:ip-only CPU log file.\n");
+		DEBUG_ShowMsg("HEAVYLOG                  - Enable/Disable automatic CPU log when DOSBox-X exits.\n");
 		DEBUG_ShowMsg("ZEROPROTECT               - Enable/Disable zero code execution detection.\n");
 #endif
-		DEBUG_ShowMsg("SR [reg] [value]          - Set register value.\n");
+		DEBUG_ShowMsg("ADDLOG [message]          - Add message to the log file.\n");
+		DEBUG_ShowMsg("SR [reg] [value]          - Set register value. Multiple pairs allowed.\n");
 		DEBUG_ShowMsg("SM [seg]:[off] [val] [.]..- Set memory with following values.\n");
-
+		DEBUG_ShowMsg("SMV [addr] [val] [.]..    - Set memory with following values at linear (virtual) address.\n");
+		DEBUG_ShowMsg("FM [seg]:[off]            - Freeze memory value at address.\n");
+		DEBUG_ShowMsg("EV [value [value] ...]    - Show register value(s).\n");
 		DEBUG_ShowMsg("IV [seg]:[off] [name]     - Create var name for memory address.\n");
 		DEBUG_ShowMsg("SV [filename]             - Save var list in file.\n");
 		DEBUG_ShowMsg("LV [filename]             - Load var list from file.\n");
 
-		DEBUG_ShowMsg("ADDLOG [message]          - Add message to the log file.\n");
-
-		DEBUG_ShowMsg("MEMDUMP [seg]:[off] [len] - Write memory to file memdump.txt.\n");
-		DEBUG_ShowMsg("MEMDUMPBIN [s]:[o] [len]  - Write memory to file memdump.bin.\n");
+		DEBUG_ShowMsg("VRD                       - Redraw video.\n");
+		DEBUG_ShowMsg("VGA cmd                   - VGA related debugging commands.\n");
+		DEBUG_ShowMsg("PC98 cmd                  - PC98 related debugging commands.\n");
+		DEBUG_ShowMsg("EMU MEM/MACHINE           - Show emulator memory or machine info.\n");
+		DEBUG_ShowMsg("MEMDUMP seg:off len [filename] - Write memory to a text file (default: MEMDUMP.TXT).\n");
+		DEBUG_ShowMsg("MEMDUMPBIN seg:off len [filename] - Write memory to a binary file (default: MEMDUMP.BIN).\n");
+        DEBUG_ShowMsg("MEMFIND [seg]:[off] [.].. - Start memory find search instance.\n");
+		DEBUG_ShowMsg("MEMS [operator] [value]   - Search value within instance.\n");
 		DEBUG_ShowMsg("SELINFO [segName]         - Show selector info.\n");
 
 		DEBUG_ShowMsg("INTVEC [filename]         - Writes interrupt vector table to file.\n");
 		DEBUG_ShowMsg("INTHAND [intNum]          - Set code view to interrupt handler.\n");
 
+		DEBUG_ShowMsg("MMX [=t] [reg]            - Display MMX register file (t can be B,W,D,Q)\n");
+		DEBUG_ShowMsg("MMX [=t] [reg] SET [val]  - Set MMX register (t can be B,W,D,Q), val is comma-separated\n");
+		DEBUG_ShowMsg("SSE [=t] [reg]            - Display SSE register file (t can be B,W,D,Q,X,S,F)\n");
+		DEBUG_ShowMsg("SSE [=t] [reg] SET [val]  - Set SSE register (t can be B,W,D,Q,X,S,F), val is comma-separated\n");
 		DEBUG_ShowMsg("CPU                       - Display CPU status information.\n");
+		DEBUG_ShowMsg("FPU                       - Display FPU status information.\n");
 		DEBUG_ShowMsg("GDT                       - Lists descriptors of the GDT.\n");
 		DEBUG_ShowMsg("LDT                       - Lists descriptors of the LDT.\n");
 		DEBUG_ShowMsg("IDT                       - Lists descriptors of the IDT.\n");
 		DEBUG_ShowMsg("PAGING [page]             - Display content of page table.\n");
 		DEBUG_ShowMsg("EXTEND                    - Toggle additional info.\n");
 		DEBUG_ShowMsg("TIMERIRQ                  - Run the system timer.\n");
+		DEBUG_ShowMsg("TIME [time]               - Display or change the internal time.\n");
+		DEBUG_ShowMsg("DATE [date]               - Display or change the internal date.\n");
+		DEBUG_ShowMsg("VRT                       - Run, then enter debugger at next vertical retrace.\n");
+
+		DEBUG_ShowMsg("IN[P|W|D] [port]          - I/O port read byte/word/dword.\n");
+		DEBUG_ShowMsg("OUT[P|W|D] [port] [data]  - I/O port write byte/word/dword.\n");
 
 		DEBUG_ShowMsg("HELP                      - Help\n");
 		DEBUG_ShowMsg("Keys------------------------------------------------\n");
@@ -1395,21 +4419,39 @@ bool ParseCommand(char* str) {
 		DEBUG_ShowMsg("F10/F11                   - Step over / trace into instruction.\n");
 		DEBUG_ShowMsg("ALT + D/E/S/X/B           - Set data view to DS:SI/ES:DI/SS:SP/DS:DX/ES:BX.\n");
 		DEBUG_ShowMsg("Escape                    - Clear input line.");
-		DEBUG_ShowMsg("Up/Down                   - Move code view cursor.\n");
-		DEBUG_ShowMsg("Page Up/Down              - Scroll data view.\n");
-		DEBUG_ShowMsg("Home/End                  - Scroll log messages.\n");
+		DEBUG_ShowMsg("Up/Down                   - Scroll up/down in the current window.\n");
+		DEBUG_ShowMsg("Page Up/Down              - Page up/down in the current window.\n");
+		DEBUG_ShowMsg("Home/End                  - Move to begin/end of the current window.\n");
+		DEBUG_ShowMsg("TAB/Shift+TAB             - Select next/prev window\n");
+		DEBUG_EndPagedContent();
 
 		return true;
-	};
+	}
+
 	return false;
-};
+}
+
+bool DEBUG_ExecuteCommand(const char* command)
+{
+	if (command == NULL || *command == 0) {
+		DEBUG_ShowMsg("*** Debugger command not recognized");
+		return false;
+	}
+
+	std::vector<char> buffer(command, command + strlen(command));
+	buffer.push_back(0);
+
+	if (ParseCommand(buffer.data()))
+		return true;
+
+	DEBUG_ShowMsg("*** Debugger command not recognized");
+	return false;
+}
 
 char* AnalyzeInstruction(char* inst, bool saveSelector) {
 	static char result[256];
 
 	char instu[256];
-	char prefix[3];
-	Bit16u seg;
 
 	strcpy(instu,inst);
 	upcase(instu);
@@ -1417,13 +4459,15 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 	result[0] = 0;
 	char* pos = strchr(instu,'[');
 	if (pos) {
+		char prefix[3];
+		uint16_t seg;
 		// Segment prefix ?
 		if (*(pos-1)==':') {
 			char* segpos = pos-3;
 			prefix[0] = tolower(*segpos);
 			prefix[1] = tolower(*(segpos+1));
 			prefix[2] = 0;
-			seg = (Bit16u)GetHexValue(segpos,segpos);
+			seg = (uint16_t)GetHexValue(segpos,segpos);
 		} else {
 			if (strstr(pos,"SP") || strstr(pos,"BP")) {
 				seg = SegValue(ss);
@@ -1431,11 +4475,11 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 			} else {
 				seg = SegValue(ds);
 				strcpy(prefix,"ds");
-			};
-		};
+			}
+		}
 
 		pos++;
-		Bit32u adr = GetHexValue(pos,pos);
+		uint32_t adr = GetHexValue(pos,pos);
 		while (*pos!=']') {
 			if (*pos=='+') {
 				pos++;
@@ -1445,31 +4489,54 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 				adr -= GetHexValue(pos,pos);
 			} else
 				pos++;
-		};
-		Bit32u address = GetAddress(seg,adr);
-		if (!(get_tlb_readhandler(address)->flags & PFLAG_INIT)) {
-			static char outmask[] = "%s:[%04X]=%02X";
-
-			if (cpu.pmode) outmask[6] = '8';
-				switch (DasmLastOperandSize()) {
-				case 8 : {	Bit8u val = mem_readb(address);
-							outmask[12] = '2';
-							sprintf(result,outmask,prefix,adr,val);
-						}	break;
-				case 16: {	Bit16u val = mem_readw(address);
-							outmask[12] = '4';
-							sprintf(result,outmask,prefix,adr,val);
-						}	break;
-				case 32: {	Bit32u val = mem_readd(address);
-							outmask[12] = '8';
-							sprintf(result,outmask,prefix,adr,val);
-						}	break;
-			}
-		} else {
+		}
+		if (Is16BitSegment(seg))
+			adr &= 0xffffu;
+		const uint64_t address64 = GetAddress(seg,adr);
+		const uint32_t address = (uint32_t)address64;
+		if (address64 == mem_no_address) {
 			sprintf(result,"[illegal]");
 		}
+		else {
+			static char outmask[] = "%s:[%04X]=%02X";
+			bool illegal = false;
+
+			if (cpu.pmode) outmask[6] = '8';
+			switch (DasmLastOperandSize()) {
+			case 8: {
+				uint8_t val = 0;
+				illegal = mem_readb_checked(address,&val);
+				if (!illegal) {
+					outmask[12] = '2';
+					sprintf(result,outmask,prefix,adr,val);
+				}
+			} break;
+			case 16: {
+				uint16_t val = 0;
+				illegal = mem_readw_checked(address,&val);
+				if (!illegal) {
+					outmask[12] = '4';
+					sprintf(result,outmask,prefix,adr,val);
+				}
+			} break;
+			case 32: {
+				uint32_t val = 0;
+				illegal = mem_readd_checked(address,&val);
+				if (!illegal) {
+					outmask[12] = '8';
+					sprintf(result,outmask,prefix,adr,val);
+				}
+			} break;
+			default:
+				illegal = true;
+				break;
+			}
+
+			if (illegal)
+				sprintf(result,"[illegal]");
+		}
 		// Variable found ?
-		CDebugVar* var = CDebugVar::FindVar(address);
+		CDebugVar* var = (address64 != mem_no_address) ? CDebugVar::FindVar(address) : NULL;
 		if (var) {
 			// Replace occurrence
 			char* pos1 = strchr(inst,'[');
@@ -1480,13 +4547,13 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 				pos1++; *pos1 = 0;				// cut after '['
 				strcat(inst,var->GetName());	// add var name
 				strcat(inst,temp);				// add end
-			};
-		};
+			}
+		}
 		// show descriptor info, if available
 		if ((cpu.pmode) && saveSelector) {
 			strcpy(curSelectorName,prefix);
-		};
-	};
+		}
+	}
 	// If it is a callback add additional info
 	pos = strstr(inst,"callback");
 	if (pos) {
@@ -1496,7 +4563,7 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 		if (descr) {
 			strcat(inst,"  ("); strcat(inst,descr); strcat(inst,")");
 		}
-	};
+	}
 	// Must be a jump
 	if (instu[0] == 'J')
 	{
@@ -1576,13 +4643,86 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 		}
 	}
 	return result;
-};
+}
 
+// data window
+void win_data_ui_down(int count) {
+    if (count > 0)
+        dataOfs += (unsigned)count * 16;
+}
 
-Bit32s DEBUG_Run(Bit32s amount,bool quickexit) {
+void win_data_ui_up(int count) {
+    if (count > 0)
+        dataOfs -= (unsigned)count * 16;
+}
+
+// code window
+void win_code_ui_down(int count) {
+    if (dbg.win_code != NULL) {
+        int y,x;
+
+        getmaxyx(dbg.win_code,y,x);
+
+        while (count-- > 0) {
+            if (codeViewData.cursorPos < (y-1)) codeViewData.cursorPos++;
+            else codeViewData.useEIP += codeViewData.firstInstSize;
+        }
+    }
+}
+
+void win_code_ui_up(int count) {
+    if (dbg.win_code != NULL) {
+        int y,x;
+
+        getmaxyx(dbg.win_code,y,x);
+
+        (void)y; // SET, BUT UNUSED
+
+        while (count-- > 0) {
+            if (codeViewData.cursorPos>0)
+                codeViewData.cursorPos--;
+            else {
+                uint32_t newEIP = codeViewData.useEIP - 1;
+                if(codeViewData.useEIP) {
+                    Bitu bytes = 0;
+                    char dline[200];
+                    for (; bytes < 10; bytes++) {
+                        PhysPt start = (PhysPt)GetAddress(codeViewData.useCS,newEIP);
+                        Bitu size = DasmI386(dline, start, newEIP, cpu.code.big);
+                        if(codeViewData.useEIP == newEIP+size) break;
+                        newEIP--;
+                    }
+                    if (bytes>=10) newEIP = codeViewData.useEIP - 1;
+                }
+                codeViewData.useEIP = newEIP;
+            }
+        }
+    }
+}
+
+#ifdef WIN32
+extern "C" INPUT_RECORD * _pdcurses_hax_inputrecord(void);
+#endif
+
+/* NTS: DOSBox SVN and almost (or all?) forks of DOSBox
+ *      zero CPU_Cycles and CPU_CyclesLeft, which is a
+ *      perfectly fine way to enter the debugger, but
+ *      a side effect of this is that emulator time is
+ *      effectively jumped forward to the start of the
+ *      next 1ms tick. If you're debugging time-dependent
+ *      code this has the effect of code that magically
+ *      works when you debug it but crashes normally, or
+ *      code that magically breaks when you debug it but
+ *      runs fine otherwise.
+ *
+ *      See include/pic.h for how these variables affect
+ *      emulator time used everywhere else in this code,
+ *      specifically PIC_TickIndex() and PIC_FullIndex(). */
+int32_t DEBUG_Run(int32_t amount,bool quickexit) {
 	skipFirstInstruction = true;
+	CPU_CycleLeft += CPU_Cycles - amount;
 	CPU_Cycles = amount;
-	Bit32s ret = (*cpudecoder)();
+	int32_t ret = (int32_t)(*cpudecoder)();
 	if (quickexit) SetCodeWinStart();
 	else {
 		// ensure all breakpoints are activated
@@ -1592,25 +4732,135 @@ Bit32s DEBUG_Run(Bit32s amount,bool quickexit) {
 	return ret;
 }
 
+#ifdef WIN32
+/* Translate VT escape sequences into ncurses KEY_* constants. Needed because
+   we set ENABLE_VIRTUAL_TERMINAL_INPUT on the debugger console input handle
+   (so the terminal host stops swallowing F11 etc. for fullscreen). With that
+   flag, function keys arrive as VT sequences (e.g. F11 = ESC [ 23 ~) instead of
+   virtual key codes, so ncurses' getch() returns them char by char and the
+   KEY_F(N) cases below never fire. */
+static int dbg_getch_vt(void) {
+	int c = getch();
+	if (c != 27) return c;
 
+	int c2 = getch();
+	if (c2 < 0) return 27; /* plain ESC */
 
-Bit32u DEBUG_CheckKeys(void) {
+	if (c2 == 'O') {
+		/* SS3: ESC O X */
+		int c3 = getch();
+		switch (c3) {
+			case 'P': return KEY_F(1);
+			case 'Q': return KEY_F(2);
+			case 'R': return KEY_F(3);
+			case 'S': return KEY_F(4);
+			case 'A': return KEY_UP;
+			case 'B': return KEY_DOWN;
+			case 'C': return KEY_RIGHT;
+			case 'D': return KEY_LEFT;
+			case 'H': return KEY_HOME;
+			case 'F': return KEY_END;
+		}
+		return 27;
+	}
+
+	if (c2 == '[') {
+		/* CSI: ESC [ [params] final */
+		int param = 0;
+		int c3 = getch();
+		while (c3 >= '0' && c3 <= '9') {
+			param = param * 10 + (c3 - '0');
+			c3 = getch();
+		}
+		if (c3 == '~') {
+			switch (param) {
+				case 1: return KEY_HOME;
+				case 2: return KEY_IC;
+				case 3: return KEY_DC;
+				case 4: return KEY_END;
+				case 5: return KEY_PPAGE;
+				case 6: return KEY_NPAGE;
+				case 11: return KEY_F(1);
+				case 12: return KEY_F(2);
+				case 13: return KEY_F(3);
+				case 14: return KEY_F(4);
+				case 15: return KEY_F(5);
+				case 17: return KEY_F(6);
+				case 18: return KEY_F(7);
+				case 19: return KEY_F(8);
+				case 20: return KEY_F(9);
+				case 21: return KEY_F(10);
+				case 23: return KEY_F(11);
+				case 24: return KEY_F(12);
+			}
+		} else if (param == 0) {
+			switch (c3) {
+				case 'A': return KEY_UP;
+				case 'B': return KEY_DOWN;
+				case 'C': return KEY_RIGHT;
+				case 'D': return KEY_LEFT;
+				case 'H': return KEY_HOME;
+				case 'F': return KEY_END;
+			}
+		}
+		return 27;
+	}
+
+	/* Alt+letter or other ESC-prefixed sequence — push back so the existing
+	   case 27 handler below can read it as before. */
+	ungetch(c2);
+	return 27;
+}
+#endif
+
+uint32_t DEBUG_CheckKeys(void) {
 	Bits ret=0;
 	bool numberrun = false;
 	bool skipDraw = false;
+#ifdef WIN32
+	int key=dbg_getch_vt();
+#else
 	int key=getch();
+#endif
 
-	if (key >='1' && key <='5' && strlen(codeViewData.inputStr) == 0) {
-		const Bit32s v[] ={5,500,1000,5000,10000};
+    if (key == KEY_RESIZE) {
+#ifdef WIN32 /* BUG: pdcurses notifies us immediately upon getting a resize event but does not update it's
+                     internal structures to reflect the new console size. For example a Win32 console event
+                     reporting a change to 80x41 would still return 80x40 if we asked pdcurses right now.
+                     To make resizing the console window less painful, look at pdcurses internal structure
+                     directly instead.
 
-		ret = DEBUG_Run(v[key - '1'],true);
+                     Note that we need to call resize_term() or pdcurses will never notify us about console
+                     resize again. */
+            /* FIXME: Windows will notify us if the user enlarges the window vertically, but will NOT notify
+                      us if the user vertically shrinks the window (adds scrollbar instead). How do we disable
+                      that behavior? */
+        {
+#ifdef _MSC_VER
+            INPUT_RECORD *r = _pdcurses_hax_inputrecord();
+            if (r->EventType == WINDOW_BUFFER_SIZE_EVENT) {
+                resize_term(r->Event.WindowBufferSizeEvent.dwSize.Y, r->Event.WindowBufferSizeEvent.dwSize.X);
+            }
+#endif
+        }
+#endif
+        void DEBUG_GUI_OnResize(void);
+        DEBUG_GUI_OnResize();
+        DEBUG_DrawScreen();
+        return 0;
+    }
+	
+	if (key >='0' && key <='5' && strlen(codeViewData.inputStr) == 0) {
+		const int32_t v[] ={1,5,500,1000,5000,10000};
+
+		ret = DEBUG_Run(v[key - '0'],true);
 
 		/* Setup variables so we end up at the proper ret processing */
 		numberrun = true;
 
 		// Don't redraw the screen if it's going to get redrawn immediately
 		// afterwards, to avoid resetting oldregs.
-		if (ret == static_cast<Bits>(debugCallback))
+		if (ret == (Bits)debugCallback)
 			skipDraw = true;
 		key = -1;
 	}
@@ -1650,7 +4900,7 @@ Bit32u DEBUG_CheckKeys(void) {
 			break;
 		}
 #endif
-		switch (toupper(key)) {
+		switch (ncurses_aware_toupper(key)) {
 		case 27:	// escape (a bit slow): Clears line. and processes alt commands.
 			key=getch();
 			if(key < 0) { //Purely escape Clear line
@@ -1658,7 +4908,7 @@ Bit32u DEBUG_CheckKeys(void) {
 				break;
 			}
 
-			switch(toupper(key)) {
+			switch(ncurses_aware_toupper(key)) {
 			case 'D' : // ALT - D: DS:SI
 				dataSeg = SegValue(ds);
 				if (cpu.pmode && !(reg_flags & FLAG_VM)) dataOfs = reg_esi;
@@ -1688,39 +4938,122 @@ Bit32u DEBUG_CheckKeys(void) {
 				break;
 			}
 			break;
-		case KEY_PPAGE :	dataOfs -= 16;	break;
-		case KEY_NPAGE :	dataOfs += 16;	break;
+        case KEY_PPAGE: // page up
+            switch (dbg.active_win) {
+                case DBGBlock::WINI_CODE:
+                    if (dbg.win_code != NULL) {
+                        int w,h;
 
-		case KEY_DOWN:	// down 
-				if (codeViewData.cursorPos<9) codeViewData.cursorPos++;
-				else codeViewData.useEIP += codeViewData.firstInstSize;
+                        getmaxyx(dbg.win_code,h,w);
+                        win_code_ui_up(h-1);
+                    }
+                    break;
+                case DBGBlock::WINI_DATA:
+                     if (dbg.win_data != NULL) {
+                        int w,h;
+
+                        getmaxyx(dbg.win_data,h,w);
+                        win_data_ui_up(h);
+                    }
+                    break;
+                case DBGBlock::WINI_OUT:
+                    if (dbg.win_out != NULL) {
+                        int w,h;
+
+                        getmaxyx(dbg.win_out,h,w);
+                        DEBUG_RefreshPage(-h);
+                    }
+                    break;
+            }
+            break;
+
+        case KEY_NPAGE:	// page down
+            switch (dbg.active_win) {
+                case DBGBlock::WINI_CODE:
+                    if (dbg.win_code != NULL) {
+                        int w,h;
+
+                        getmaxyx(dbg.win_code,h,w);
+                        win_code_ui_down(h-1);
+                    }
+                    break;
+                case DBGBlock::WINI_DATA:
+                     if (dbg.win_data != NULL) {
+                        int w,h;
+
+                        getmaxyx(dbg.win_data,h,w);
+                        win_data_ui_down(h);
+                    }
+                    break;
+                case DBGBlock::WINI_OUT:
+                    if (dbg.win_out != NULL) {
+                        int w,h;
+
+                        getmaxyx(dbg.win_out,h,w);
+                        DEBUG_RefreshPage(h);
+                    }
+                    break;
+            }
+            break;
+
+		case KEY_DOWN:	// down
+                switch (dbg.active_win) {
+                    case DBGBlock::WINI_CODE:
+                        win_code_ui_down(1);
+                        break;
+                    case DBGBlock::WINI_DATA:
+                        win_data_ui_down(1);
+                        break;
+                    case DBGBlock::WINI_OUT:
+                        DEBUG_RefreshPage(1);
+                        break;
+                }
+                break;
+        case KEY_UP:	// up 
+                switch (dbg.active_win) {
+                    case DBGBlock::WINI_CODE:
+                        win_code_ui_up(1);
+                        break;
+                    case DBGBlock::WINI_DATA:
+                        win_data_ui_up(1);
+                        break;
+                    case DBGBlock::WINI_OUT:
+                        DEBUG_RefreshPage(-1);
+                        break;
+                }
 				break;
-		case KEY_UP:	// up 
-				if (codeViewData.cursorPos>0) codeViewData.cursorPos--;
-				else {
-					Bitu bytes = 0;
-					char dline[200];
-					Bitu size = 0;
-					Bit32u newEIP = codeViewData.useEIP - 1;
-					if(codeViewData.useEIP) {
-						for (; bytes < 10; bytes++) {
-							PhysPt start = GetAddress(codeViewData.useCS,newEIP);
-							size = DasmI386(dline, start, newEIP, cpu.code.big);
-							if(codeViewData.useEIP == newEIP+size) break;
-							newEIP--;
-						}
-						if (bytes>=10) newEIP = codeViewData.useEIP - 1;
-					}
-					codeViewData.useEIP = newEIP;
-				}
+
+		case KEY_HOME:	// Home
+                switch (dbg.active_win) {
+                    case DBGBlock::WINI_CODE:
+                        // and do what?
+                        break;
+                    case DBGBlock::WINI_DATA:
+                        // and do what?
+                        break;
+                    case DBGBlock::WINI_OUT:
+                        void DEBUG_ScrollHomeOutput(void);
+                        DEBUG_ScrollHomeOutput();
+                        break;
+                }
 				break;
-		case KEY_HOME:	// Home: scroll log page up
-				DEBUG_RefreshPage(-1);
+
+		case KEY_END:	// End
+                switch (dbg.active_win) {
+                    case DBGBlock::WINI_CODE:
+                        // and do what?
+                        break;
+                    case DBGBlock::WINI_DATA:
+                        // and do what?
+                        break;
+                    case DBGBlock::WINI_OUT:
+                        void DEBUG_ScrollToEndOutput(void);
+                        DEBUG_ScrollToEndOutput();
+                        break;
+                }
 				break;
-		case KEY_END:	// End: scroll log page down
-				DEBUG_RefreshPage(1);
-				break;
-		case KEY_IC:	// Insert: toggle insert/overwrite
+
+        case KEY_IC:	// Insert: toggle insert/overwrite
 				codeViewData.ovrMode = !codeViewData.ovrMode;
 				break;
 		case KEY_LEFT:	// move to the left in command line
@@ -1737,7 +5070,7 @@ Bit32u DEBUG_CheckKeys(void) {
 					safe_strncpy(codeViewData.suspInputStr, codeViewData.inputStr, sizeof(codeViewData.suspInputStr));
 				}
 				safe_strncpy(codeViewData.inputStr,(*--histBuffPos).c_str(),sizeof(codeViewData.inputStr));
-				codeViewData.inputPos = strlen(codeViewData.inputStr);
+				codeViewData.inputPos = (int)strlen(codeViewData.inputStr);
 				break;
 		case KEY_F(7):	// next command (f1-f4 generate rubbish at my place)
 		case KEY_F(4):	// next command
@@ -1748,13 +5081,30 @@ Bit32u DEBUG_CheckKeys(void) {
 					// copy suspInputStr back into inputStr
 					safe_strncpy(codeViewData.inputStr, codeViewData.suspInputStr, sizeof(codeViewData.inputStr));
 				}
-				codeViewData.inputPos = strlen(codeViewData.inputStr);
+				codeViewData.inputPos = (int)strlen(codeViewData.inputStr);
 				break;
 		case KEY_F(5):	// Run Program
+				DrawRegistersUpdateOld();
 				debugging=false;
-				DrawCode(); // update code window to show "running" status
+				DrawCode();
+				DrawInput();
+				logBuffSuppressConsole = false;
+				if (logBuffSuppressConsoleNeedUpdate) {
+					logBuffSuppressConsoleNeedUpdate = false;
+					DEBUG_RefreshPage(0);
+				}
 
+				Bits DEBUG_NullCPUCore(void);
+
+				inhibit_int_breakpoint = true;
 				ret = DEBUG_Run(1,false);
+				if(cpudecoder == DEBUG_NullCPUCore)
+					ret = -1; /* DEBUG_Loop() must exit */
+				inhibit_int_breakpoint = false;
+				mainMenu.get_item("debugger_rundebug").check(false).refresh_item(mainMenu);
+				mainMenu.get_item("debugger_runnormal").check(true).refresh_item(mainMenu);
+				mainMenu.get_item("debugger_runwatch").check(false).refresh_item(mainMenu);
+
 				skipDraw = true; // don't update screen after this instruction
 				break;
 		case KEY_F(8):	// Toggle printable characters
@@ -1773,29 +5123,58 @@ Bit32u DEBUG_CheckKeys(void) {
 				}
 				break;
 		case KEY_F(10):	// Step over inst
-				if (StepOver()) {
+				DrawRegistersUpdateOld();
+                if(!CPU_IsDynamicCore()) warn_dynamic = false;
+                else if(!warn_dynamic) {
+                    DEBUG_WarnDynamic();
+                    warn_dynamic = true;
+                }
+                if (StepOver()) {
+					mustCompleteInstruction = true;
+					inhibit_int_breakpoint = true;
 					ret = DEBUG_Run(1,false);
+					inhibit_int_breakpoint = false;
+					mustCompleteInstruction = false;
 					skipDraw = true;
 					break;
 				}
 				// If we aren't stepping over something, do a normal step.
 				/* FALLTHROUGH */
 		case KEY_F(11):	// trace into
+				DrawRegistersUpdateOld();
+                if(!CPU_IsDynamicCore()) warn_dynamic = false;
+                else if(!warn_dynamic) {
+                    DEBUG_WarnDynamic();
+                    warn_dynamic = true;
+                }
 				exitLoop = false;
+				mustCompleteInstruction = true;
 				ret = DEBUG_Run(1,true);
+				mustCompleteInstruction = false;
 				break;
+        case 0x09: //TAB
+                void DBGUI_NextWindow(void);
+                DBGUI_NextWindow();
+                break;
+        case KEY_BTAB:
+                void DBGUI_PrevWindow(void);
+                DBGUI_PrevWindow();
+                break;
 		case 0x0A: //Parse typed Command
-				codeViewData.inputStr[MAXCMDLEN] = '\0';
-				if(ParseCommand(codeViewData.inputStr)) {
-					char* cmd = ltrim(codeViewData.inputStr);
-					if (histBuff.empty() || *--histBuff.end()!=cmd)
-						histBuff.push_back(cmd);
-					if (histBuff.size() > MAX_HIST_BUFFER) histBuff.pop_front();
-					histBuffPos = histBuff.end();
-					ClearInputLine();
-				} else {
-					codeViewData.inputPos = strlen(codeViewData.inputStr);
-				}
+                if (codeViewData.inputPos > 0) {
+                    codeViewData.inputStr[MAXCMDLEN] = '\0';
+                    if(ParseCommand(codeViewData.inputStr)) {
+                        char* cmd = ltrim(codeViewData.inputStr);
+                        if (histBuff.empty() || *--histBuff.end()!=cmd)
+                            histBuff.emplace_back(cmd);
+                        if (histBuff.size() > MAX_HIST_BUFFER) histBuff.pop_front();
+                        histBuffPos = histBuff.end();
+                        ClearInputLine();
+                    } else {
+                        DEBUG_ShowMsg("*** Debugger command not recognized");
+                        codeViewData.inputPos = (int)strlen(codeViewData.inputStr);
+                    }
+                }
 				break;
 		case KEY_BACKSPACE: //backspace (linux)
 		case 0x7f:	// backspace in some terminal emulators (linux)
@@ -1832,61 +5211,262 @@ Bit32u DEBUG_CheckKeys(void) {
 				}
 				break;
 		}
-		if (ret<0) return ret;
+		if (ret<0) return (uint32_t)ret;
 		if (ret>0) {
-			if (GCC_UNLIKELY(ret >= CB_MAX))
+			if (GCC_UNLIKELY(ret >= (Bits)CB_MAX)) 
 				ret = 0;
 			else
-				ret = (*CallBack_Handlers[ret])();
+				ret = (Bits)(*CallBack_Handlers[ret])();
 			if (ret) {
 				exitLoop=true;
 				CPU_Cycles=CPU_CycleLeft=0;
-				return ret;
+				return (uint32_t)ret;
 			}
 		}
 		ret=0;
 		if (!skipDraw)
 			DEBUG_DrawScreen();
 	}
-	return ret;
-};
-
-Bitu DEBUG_Loop(void) {
-//TODO Disable sound
-	GFX_Events();
-	// Interrupt started ? - then skip it
-	Bit16u oldCS	= SegValue(cs);
-	Bit32u oldEIP	= reg_eip;
-	PIC_runIRQs();
-	SDL_Delay(1);
-	if ((oldCS!=SegValue(cs)) || (oldEIP!=reg_eip)) {
-		CBreakpoint::AddBreakpoint(oldCS,oldEIP,true);
-		CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip);
-		debugging=false;
-		DOSBOX_SetNormalLoop();
-		return 0;
-	}
-	return DEBUG_CheckKeys();
+	return (uint32_t)ret;
 }
 
-void DEBUG_Enable(bool pressed) {
-	if (!pressed)
+Bitu DEBUG_LastRunningUpdate = 0;
+
+LoopHandler *DOSBOX_GetLoop(void);
+Bitu DEBUG_Loop(void);
+
+void DEBUG_Wait(void) {
+    while (DOSBOX_GetLoop() == DEBUG_Loop)
+        DOSBOX_RunMachine();
+}
+
+Bits DEBUG_NullCPUCore(void) {
+    return CBRET_NONE;
+}
+
+void DEBUG_WaitNoExecute(void) {
+    /* the caller uses this version to indicate a fatal error
+     * in a condition where single-stepping or executing any
+     * more x86 instructions is very unwise */
+    auto oldcore = cpudecoder;
+    cpudecoder = DEBUG_NullCPUCore;
+    DEBUG_Wait();
+    cpudecoder = oldcore;
+}
+
+int GetDynamicType();
+
+#if (C_DYNAMIC_X86)
+void dyn_core_dh_debug_flush (void);
+#endif
+
+Bitu DEBUG_Loop(void) {
+#if defined(C_DOSBOX_AGENT)
+    dosbox_agent::AGENT_BridgePump();
+#endif
+    ControlServer_Poll();
+
+    // MCP commands such as RUN or VRT can switch back to the normal loop.
+    if (DOSBOX_GetLoop() != DEBUG_Loop)
+        return 0;
+
+    if (debug_running) {
+        Bitu now = SDL_GetTicks();
+
+        if ((DEBUG_LastRunningUpdate + 33) < now) {
+            DEBUG_LastRunningUpdate = now;
+            SetCodeWinStart();
+            DEBUG_DrawScreen();
+        }
+
+        return old_loop();
+    }
+    else {
+        //TODO Disable sound
+        GFX_Events();
+        // Interrupt started ? - then skip it
+        uint16_t oldCS	= SegValue(cs);
+        uint32_t oldEIP	= reg_eip;
+        PIC_runIRQs();
+        SDL_Delay(1);
+
+#if (C_DYNAMIC_X86)
+	if (GetDynamicType() > 0) {
+		/* Force dynamic core to flush whatever internal FPU state to the FPU state we can see */
+		dyn_core_dh_debug_flush();
+	}
+#endif
+
+        if ((oldCS!=SegValue(cs)) || (oldEIP!=reg_eip)) {
+            CBreakpoint::AddBreakpoint(oldCS,oldEIP,true);
+            CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip);
+            debugging=false;
+
+            logBuffSuppressConsole = false;
+            if (logBuffSuppressConsoleNeedUpdate) {
+                logBuffSuppressConsoleNeedUpdate = false;
+                DEBUG_RefreshPage(0);
+            }
+
+            mainMenu.get_item("debugger_rundebug").check(false).refresh_item(mainMenu);
+            mainMenu.get_item("debugger_runnormal").check(true).refresh_item(mainMenu);
+            mainMenu.get_item("debugger_runwatch").check(false).refresh_item(mainMenu);
+            DOSBOX_SetNormalLoop();
+            DrawRegistersUpdateOld();
+            return 0;
+        }
+
+        /* between DEBUG_Enable and DEBUG_Loop CS:EIP can change */
+        if (check_rescroll) {
+            uint16_t ocs;
+            uint32_t oip;
+            int ocr;
+
+            check_rescroll = false;
+            ocs = codeViewData.useCS;
+            oip = codeViewData.useEIP;
+            ocr = codeViewData.cursorPos;
+            SetCodeWinStart();
+            if (ocs != codeViewData.useCS ||
+                    oip != codeViewData.useEIP) {
+                DEBUG_DrawScreen();
+            }
+            else {
+                /* SetCodeWinStart() resets cursor position */
+                codeViewData.cursorPos = ocr;
+            }
+        }
+
+        if (logBuffSuppressConsoleNeedUpdate) {
+            logBuffSuppressConsoleNeedUpdate = false;
+            DEBUG_RefreshPage(0);
+        }
+
+    	return DEBUG_CheckKeys();
+    }
+}
+
+void DEBUG_FlushInput(void);
+
+void DEBUG_WarnDynamic(void) {
+    DEBUG_ShowMsg("Warning: Single-stepping may not work correctly with \"Dynamic core\".");
+    DEBUG_ShowMsg("         If you encounter problems, switch the CPU core to \"Normal core\".");
+}
+
+bool tohide=true;
+static bool hidedebugger=false;
+void DEBUG_Enable_Handler(bool pressed) {
+	if (!pressed || control->opt_display2)
 		return;
+
+    if (hidedebugger) {
+        hidedebugger=false;
+#if defined(WIN32) && !defined(_WIN32_WINDOWS)
+        ShowWindow(GetConsoleWindow(), SW_SHOW);
+#endif
+    } else if (tohide && (runnormal||debug_running||debugging)) {
+        hidedebugger=true;
+#if defined(WIN32) && !defined(_WIN32_WINDOWS)
+        ShowWindow(GetConsoleWindow(), SW_HIDE);
+#endif
+        debugrunmode=debuggerrun;
+        mainMenu.get_item("mapper_debugger").check(false).refresh_item(mainMenu);
+        mainMenu.get_item("debugger_rundebug").check(debugrunmode==0).refresh_item(mainMenu);
+        mainMenu.get_item("debugger_runnormal").check(debugrunmode==1).refresh_item(mainMenu);
+        mainMenu.get_item("debugger_runwatch").check(debugrunmode==2).refresh_item(mainMenu);
+        if (runnormal) return;
+    }
+
+    /* this command is now a toggle! */
+    /* However this should break back into the debugger if RUNWATCH is active */
+    if (debug_running) {
+        debug_running = false;
+        DrawRegistersUpdateOld();
+        SetCodeWinStart();
+        DEBUG_DrawScreen();
+        if (tohide&&!debugging) return;
+    }
+
+    if (debugging) {
+        DrawRegistersUpdateOld();
+        debugging=false;
+        logBuffSuppressConsole = false;
+        if (logBuffSuppressConsoleNeedUpdate) {
+            logBuffSuppressConsoleNeedUpdate = false;
+            DEBUG_RefreshPage(0);
+        }
+
+        void DEBUG_DrawScreen(void);
+        DEBUG_DrawScreen();
+
+        CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip);
+        DOSBOX_SetNormalLoop();	
+        GFX_SetTitle(-1,-1,-1,is_paused);
+//      if (tohide) return;
+    }
+
 	static bool showhelp=false;
-	debugging=true;
+
+#if defined(MACOSX) || defined(LINUX)
+	/* Mac OS X does not have a console for us to just allocate on a whim like Windows does.
+	   So the debugger interface is useless UNLESS the user has started us from a terminal
+	   (whether over SSH or from the Terminal app). */
+    bool allow = true;
+
+    if (!isatty(0) || !isatty(1) || !isatty(2))
+	    allow = false;
+
+    if (!allow) {
+# if defined(MACOSX)
+	    LOG_MSG("Debugger in Mac OS X is not available unless you start DOSBox-X from a terminal or from the Terminal application");
+# else
+	    LOG_MSG("Debugger is not available unless you start DOSBox-X from a terminal");
+# endif
+	    return;
+    }
+#endif
+
+    CPU_CycleLeft+=CPU_Cycles;
+    CPU_Cycles=0;
+
+    logBuffSuppressConsole = true;
+
+    LoopHandler *ol = DOSBOX_GetLoop();
+    if (ol != DEBUG_Loop) old_loop = ol;
+
+    debugging=true;
+    debug_running=false;
+    check_rescroll=true;
+    DrawRegistersUpdateOld();
+    DEBUG_SetupConsole();
+    DEBUG_FlushInput();
 	SetCodeWinStart();
 	DEBUG_DrawScreen();
 	DOSBOX_SetLoop(&DEBUG_Loop);
-	if(!showhelp) { 
-		showhelp=true;
+	mainMenu.get_item("mapper_debugger").check(true).refresh_item(mainMenu);
+    if(!CPU_IsDynamicCore()) warn_dynamic = false;
+    else if(!warn_dynamic) {
+        DEBUG_WarnDynamic();
+        warn_dynamic = true;
+    }
+    if (!showhelp) {
+        showhelp=true;
 		DEBUG_ShowMsg("***| TYPE HELP (+ENTER) TO GET AN OVERVIEW OF ALL COMMANDS |***\n");
 	}
-	KEYBOARD_ClrBuffer();
+	//KEYBOARD_ClrBuffer();
+    GFX_SetTitle(-1,-1,-1,false);
+    runnormal = false;
+#if defined(C_DOSBOX_AGENT)
+    dosbox_agent::AGENT_NotifyDebuggerStopped(SegValue(cs), reg_eip);
+#endif
+    if (debugrunmode==1) {char command[] = "RUN"; ParseCommand(command);}
+    else if (debugrunmode==2) {char command[] = "RUNWATCH"; ParseCommand(command);}
 }
 
 void DEBUG_DrawScreen(void) {
 	DrawData();
 	DrawCode();
+    DrawInput();
 	DrawRegisters();
 	DrawVariables();
 }
@@ -1895,23 +5475,43 @@ static void DEBUG_RaiseTimerIrq(void) {
 	PIC_ActivateIRQ(0);
 }
 
-// Display the content of the MCB chain starting with the MCB at the specified segment.
-static void LogMCBChain(Bit16u mcb_segment) {
-	DOS_MCB mcb(mcb_segment);
-	char filename[9]; // 8 characters plus a terminating NUL
-	const char *psp_seg_note;
-	Bit16u DOS_dataOfs = static_cast<Bit16u>(dataOfs); //Realmode addressing only
-	PhysPt dataAddr = PhysMake(dataSeg,DOS_dataOfs);// location being viewed in the "Data Overview"
+static void LogDEVChain(uint32_t devhdr) {
+	DOS_DEVHDR::hdr hdr;
+	char tmp[9];
 
-	// loop forever, breaking out of the loop once we've processed the last MCB
-	while (true) {
+	while (1) {
+		MEM_BlockRead(PhysMake(devhdr >> 16,devhdr & 0xFFFFu),&hdr,sizeof(hdr));
+		memcpy(tmp,hdr.name,8); tmp[8] = 0;
+		DEBUG_ShowMsg("%04X:%04X %04X  %04X  %04X  %s",
+			devhdr >> 16,devhdr & 0xFFFFu,
+			hdr.attributes,hdr.strategy_entry,hdr.interrupt_entry,tmp);
+
+		devhdr = hdr.nextdev;
+		if (devhdr == NONEXTDEV) break;
+
+		/* Apparently in MS-DOS 5, a driver can set only the offset field to 0xFFFF and that is sufficient to end the linked list */
+		if ((devhdr&0xFFFFu) == 0xFFFFu) break;
+	}
+}
+
+// Display the content of the MCB chain starting with the MCB at the specified segment.
+static void LogMCBChain(uint16_t mcb_segment) {
+	std::string filename;
+	const char *psp_seg_note;
+	uint16_t DOS_dataOfs = static_cast<uint16_t>(dataOfs); //Realmode addressing only
+	PhysPt dataAddr = PhysMake(dataSeg,DOS_dataOfs);// location being viewed in the "Data Overview"
+	uint16_t end_of_chain_segment = mcb_segment;
+
+	for (const auto mcb : DOS_MCB(mcb_segment)) {
+		const auto current_segment = mcb.GetSeg();
+
 		// verify that the type field is valid
-		if (mcb.GetType()!=0x4d && mcb.GetType()!=0x5a) {
-			LOG(LOG_MISC,LOG_ERROR)("MCB chain broken at %04X:0000!",mcb_segment);
+		if (!mcb.isValid()) {
+			DEBUG_ShowMsg("MCB chain broken at %04X:0000!",current_segment);
 			return;
 		}
 
-		mcb.GetFileName(filename);
+		filename = mcb.GetFileName();
 
 		// some PSP segment values have special meanings
 		switch (mcb.GetPSPSeg()) {
@@ -1925,33 +5525,273 @@ static void LogMCBChain(Bit16u mcb_segment) {
 				psp_seg_note = "";
 		}
 
-		LOG(LOG_MISC,LOG_ERROR)("   %04X  %12u     %04X %-7s  %s",mcb_segment,mcb.GetSize() << 4,mcb.GetPSPSeg(), psp_seg_note, filename);
+		DEBUG_ShowMsg("   %04X  %12u     %04X %-7s  %s",current_segment,mcb.GetSize() << 4,mcb.GetPSPSeg(), psp_seg_note, filename.c_str());
 
 		// print a message if dataAddr is within this MCB's memory range
-		PhysPt mcbStartAddr = PhysMake(mcb_segment+1,0);
-		PhysPt mcbEndAddr = PhysMake(mcb_segment+1+mcb.GetSize(),0);
+		PhysPt mcbStartAddr = PhysMake(current_segment+1,0);
+		PhysPt mcbEndAddr = PhysMake(current_segment+1+mcb.GetSize(),0);
 		if (dataAddr >= mcbStartAddr && dataAddr < mcbEndAddr) {
-			LOG(LOG_MISC,LOG_ERROR)("   (data addr %04hX:%04X is %u bytes past this MCB)",dataSeg,DOS_dataOfs,dataAddr - mcbStartAddr);
+			DEBUG_ShowMsg("   (data addr %04hX:%04X is %u bytes past this MCB)",dataSeg,DOS_dataOfs,dataAddr - mcbStartAddr);
 		}
-
-		// if we've just processed the last MCB in the chain, break out of the loop
-		if (mcb.GetType()==0x5a) {
-			break;
-		}
-		// else, move to the next MCB in the chain
-		mcb_segment+=mcb.GetSize()+1;
-		mcb.SetPt(mcb_segment);
+		end_of_chain_segment = static_cast<uint16_t>(current_segment + mcb.GetSize() + 1);
 	}
+
+	DEBUG_ShowMsg("   %04X  END OF CHAIN",end_of_chain_segment);
+}
+
+#include "regionalloctracking.h"
+
+extern bool dos_kernel_disabled;
+extern RegionAllocTracking rombios_alloc;
+
+static void LogBIOSMem(void) {
+    char tmp[192];
+
+    DEBUG_BeginPagedContent();
+
+    DEBUG_ShowMsg("BIOS memory blocks:");
+    DEBUG_ShowMsg("Region            Status What");
+    for (auto i=rombios_alloc.alist.begin();i!=rombios_alloc.alist.end();i++) {
+        sprintf(tmp,"%08lx-%08lx %s %s",
+            (unsigned long)(i->start),
+            (unsigned long)(i->end),
+            i->free ? "FREE  " : "ALLOC ",
+	    i->free ? "    " : (i->fixed ? "FIX "  : "DYN "));
+        DEBUG_ShowMsg("%s %s",tmp,i->who.c_str());
+    }
+
+    DEBUG_EndPagedContent();
+}
+
+Bitu XMS_GetTotalHandles(void);
+bool XMS_GetHandleInfo(Bitu &phys_location,Bitu &size,Bitu &lockcount,bool &free,Bitu handle);
+
+#if !defined(OSFREE)
+bool EMS_GetHandle(Bitu &size,PhysPt &addr,std::string &name,Bitu handle);
+const char *EMS_Type_String(void);
+Bitu EMS_Max_Handles(void);
+bool EMS_Active(void);
+#endif
+
+static void LogFNKEY(void) {
+    DEBUG_BeginPagedContent();
+
+    void DEBUG_INTDC_FnKeyMapInfo(void);
+    DEBUG_INTDC_FnKeyMapInfo();
+
+    DEBUG_EndPagedContent();
+}
+
+#if !defined(OSFREE)
+static void LogEMS(void) {
+    Bitu h_size;
+    PhysPt xh_addr;
+    std::string h_name;
+
+    if (dos_kernel_disabled) {
+        DEBUG_ShowMsg("Cannot enumerate EMS memory while DOS kernel is inactive.");
+        return;
+    }
+
+    if (!EMS_Active()) {
+        DEBUG_ShowMsg("Cannot enumerate EMS memory while EMS is inactive.");
+        return;
+    }
+
+    DEBUG_BeginPagedContent();
+
+    DEBUG_ShowMsg("EMS memory (type %s) handles:",EMS_Type_String());
+    DEBUG_ShowMsg("Handle Address  Size (bytes)    Name");
+    for (Bitu h=0;h < EMS_Max_Handles();h++) {
+        if (EMS_GetHandle(/*&*/h_size,/*&*/xh_addr,/*&*/h_name,h)) {
+            DEBUG_ShowMsg("%6lu %08lx %08lx %s",
+                (unsigned long)h,
+                (unsigned long)xh_addr,
+                (unsigned long)h_size,
+                h_name.c_str());
+        }
+    }
+
+    bool EMS_GetMapping(Bitu &handle,uint16_t &log_page,Bitu ems_page);
+    Bitu GetEMSPageFrameSegment(void);
+    Bitu GetEMSPageFrameSize(void);
+
+    DEBUG_ShowMsg("EMS page frame 0x%08lx-0x%08lx",
+        (long unsigned int)(GetEMSPageFrameSegment()*16UL),
+        (long unsigned int)((GetEMSPageFrameSegment()*16UL)+GetEMSPageFrameSize()-1UL));
+    DEBUG_ShowMsg("Handle Page(p/l) Address");
+
+    for (Bitu p=0;p < (GetEMSPageFrameSize() >> 14UL);p++) {
+        uint16_t log_page;
+        Bitu handle;
+
+        if (EMS_GetMapping(handle,log_page,p)) {
+            char tmp[192] = {0};
+
+            xh_addr = 0;
+            h_size = 0;
+            h_name.clear();
+            EMS_GetHandle(/*&*/h_size,/*&*/xh_addr,/*&*/h_name,handle);
+
+            if (xh_addr != 0)
+                sprintf(tmp," virt -> %08lx-%08lx phys",
+                    (unsigned long)(xh_addr + ((PhysPt)log_page << 14u)),
+                    (unsigned long)(xh_addr + ((PhysPt)log_page << 14u) + (1u << 14u) - 1u));
+
+            DEBUG_ShowMsg("%6lu %4lu/%4lu %08lx-%08lx%s",(unsigned long)handle,
+                (unsigned long)p,(unsigned long)log_page,
+                (long unsigned int)((GetEMSPageFrameSegment()*16UL)+(p << 14UL)),
+                (long unsigned int)((GetEMSPageFrameSegment()*16UL)+((p+1UL) << 14UL)-1),
+                tmp);
+        }
+        else {
+            DEBUG_ShowMsg("--     %4lu/     %08lx-%08lx",(unsigned long)p,
+                (long unsigned int)((GetEMSPageFrameSegment()*16UL)+(p << 14UL)),
+                (long unsigned int)((GetEMSPageFrameSegment()*16UL)+((p+1UL) << 14UL)-1));
+        }
+    }
+
+    DEBUG_EndPagedContent();
+}
+#endif
+
+static void LogXMS(void) {
+    Bitu phys_location;
+    Bitu lockcount;
+    bool free;
+    Bitu size;
+
+    if (dos_kernel_disabled) {
+        DEBUG_ShowMsg("Cannot enumerate XMS memory while DOS kernel is inactive.");
+        return;
+    }
+
+    if (!XMS_Active()) {
+        DEBUG_ShowMsg("Cannot enumerate XMS memory while XMS is inactive.");
+        return;
+    }
+
+    DEBUG_BeginPagedContent();
+
+    DEBUG_ShowMsg("XMS memory handles:");
+    DEBUG_ShowMsg("Handle Status Location Size (bytes)");
+    for (Bitu h = 1; h < XMS_GetTotalHandles(); h++) {
+        if (XMS_GetHandleInfo(/*&*/phys_location,/*&*/size,/*&*/lockcount,/*&*/free, h)) {
+            if (!free || phys_location != 0 || size != 0) {
+                DEBUG_ShowMsg("%6lu %s 0x%08lx %lu",
+                        (unsigned long)h,
+                        free ? "FREE " : "ALLOC ",
+                        (unsigned long)phys_location,
+                        (unsigned long)size << 10UL); /* KB -> bytes */
+            }
+        }
+    }
+
+    DEBUG_EndPagedContent();
+}
+
+static void LogDOSKernMem(void) {
+    char tmp[192];
+
+    if (dos_kernel_disabled) {
+        DEBUG_ShowMsg("Cannot enumerate DOS kernel memory while DOS kernel is inactive.");
+        return;
+    }
+
+    DEBUG_BeginPagedContent();
+
+    DEBUG_ShowMsg("DOS kernel memory blocks:");
+    DEBUG_ShowMsg("Seg      Size (bytes)     What");
+    for (auto i=DOS_GetMemLog.begin();i!=DOS_GetMemLog.end();i++) {
+        sprintf(tmp,"%04x     %8lu     ",
+                (unsigned int)(i->segbase),
+                (unsigned long)(i->pages << 4UL));
+
+        DEBUG_ShowMsg("%s    %s",tmp,i->who.c_str());
+    }
+
+    DEBUG_EndPagedContent();
+}
+
+// Display the content of all device drivers.
+static void LogDEVS(void) {
+	if (dos_kernel_disabled) {
+		if (boothax == BOOTHAX_MSDOS) {
+			if (guest_msdos_LoL == 0 || guest_msdos_dev_chain == 0) {
+				DEBUG_ShowMsg("Cannot enumerate device list while DOS kernel is inactive, and DOSBox-X has not yet determined the DEV list of the guest MS-DOS operating system");
+				return;
+			}
+
+			DEBUG_BeginPagedContent();
+
+			try {
+				DEBUG_ShowMsg("Header    Attr  Strat Intr  Name");
+				LogDEVChain(guest_msdos_dev_chain);
+			}
+			catch (GuestPageFaultException &pf) {
+				(void)pf;//unused
+				DEBUG_ShowMsg("(Enumeration caused page fault within the guest)");
+			}
+
+			DEBUG_EndPagedContent();
+			return;
+		}
+		else {
+			DEBUG_ShowMsg("Cannot enumerate device list while DOS kernel is inactive.");
+			return;
+		}
+	}
+
+	DEBUG_BeginPagedContent();
+
+	DEBUG_ShowMsg("Header    Attr  Strat Intr  Name");
+	LogDEVChain(dos_infoblock.GetStartOfDeviceChain());
+
+	DEBUG_EndPagedContent();
 }
 
 // Display the content of all Memory Control Blocks.
 static void LogMCBS(void) {
-	LOG(LOG_MISC,LOG_ERROR)("MCB Seg  Size (bytes)  PSP Seg (notes)  Filename");
-	LOG(LOG_MISC,LOG_ERROR)("Conventional memory:");
-	LogMCBChain(dos.firstMCB);
+    if (dos_kernel_disabled) {
+        if (boothax == BOOTHAX_MSDOS) {
+            if (guest_msdos_LoL == 0 || guest_msdos_mcb_chain == 0) {
+                DEBUG_ShowMsg("Cannot enumerate MCB list while DOS kernel is inactive, and DOSBox-X has not yet determined the MCB list of the guest MS-DOS operating system");
+                return;
+            }
 
-	LOG(LOG_MISC,LOG_ERROR)("Upper memory:");
-	LogMCBChain(dos_infoblock.GetStartOfUMBChain());
+            DEBUG_BeginPagedContent();
+
+            try {
+                DEBUG_ShowMsg("MCB Seg  Size (bytes)  PSP Seg (notes)  Filename");
+                DEBUG_ShowMsg("Conventional memory:");
+                LogMCBChain(guest_msdos_mcb_chain);
+            }
+            catch (GuestPageFaultException &pf) {
+                (void)pf;//unused
+                DEBUG_ShowMsg("(Enumeration caused page fault within the guest)");
+            }
+
+            DEBUG_EndPagedContent();
+            return;
+        }
+        else {
+            DEBUG_ShowMsg("Cannot enumerate MCB list while DOS kernel is inactive.");
+            return;
+        }
+    }
+
+    DEBUG_BeginPagedContent();
+
+    DEBUG_ShowMsg("MCB Seg  Size (bytes)  PSP Seg (notes)  Filename");
+    DEBUG_ShowMsg("Conventional memory:");
+    LogMCBChain(dos.firstMCB);
+
+    if (dos_infoblock.GetStartOfUMBChain() != 0xFFFF) {
+        DEBUG_ShowMsg("Upper memory:");
+        LogMCBChain(dos_infoblock.GetStartOfUMBChain());
+    }
+
+    DEBUG_EndPagedContent();
 }
 
 static void LogGDT(void) {
@@ -1959,18 +5799,23 @@ static void LogGDT(void) {
 	Descriptor desc;
 	Bitu length = cpu.gdt.GetLimit();
 	PhysPt address = cpu.gdt.GetBase();
-	PhysPt max	   = address + length;
+	PhysPt max	   = (PhysPt)(address + length);
 	Bitu i = 0;
-	LOG(LOG_MISC,LOG_ERROR)("GDT Base:%08X Limit:%08" sBitfs(X),address,length);
+
+    DEBUG_BeginPagedContent();
+
+    DEBUG_ShowMsg("GDT Base:%08lX Limit:%08lX",(unsigned long)address,(unsigned long)length);
 	while (address<max) {
 		desc.Load(address);
-		sprintf(out1,"%04" sBitfs(X) ": b:%08X type: %02X parbg",(i<<3),desc.GetBase(),desc.saved.seg.type);
-		LOG(LOG_MISC,LOG_ERROR)("%s",out1);
-		sprintf(out1,"      l:%08" sBitfs(X) " dpl : %01X  %1X%1X%1X%1X%1X",desc.GetLimit(),desc.saved.seg.dpl,desc.saved.seg.p,desc.saved.seg.avl,desc.saved.seg.r,desc.saved.seg.big,desc.saved.seg.g);
-		LOG(LOG_MISC,LOG_ERROR)("%s",out1);
+		sprintf(out1,"%04X: b:%08lX type: %02X parbg",(int)(i<<3),(unsigned long)desc.GetBase(),desc.saved.seg.type);
+        DEBUG_ShowMsg("%s",out1);
+		sprintf(out1,"      l:%08lX dpl : %01X  %1X%1X%1X%1X%1X",(unsigned long)desc.GetLimit(),desc.saved.seg.dpl,desc.saved.seg.p,desc.saved.seg.avl,desc.saved.seg.r,desc.saved.seg.big,desc.saved.seg.g);
+        DEBUG_ShowMsg("%s",out1);
 		address+=8; i++;
-	};
-};
+	}
+
+    DEBUG_EndPagedContent();
+}
 
 static void LogLDT(void) {
 	char out1[512];
@@ -1979,97 +5824,167 @@ static void LogLDT(void) {
 	if (!cpu.gdt.GetDescriptor(ldtSelector,desc)) return;
 	Bitu length = desc.GetLimit();
 	PhysPt address = desc.GetBase();
-	PhysPt max	   = address + length;
+	PhysPt max	   = (PhysPt)(address + length);
 	Bitu i = 0;
-	LOG(LOG_MISC,LOG_ERROR)("LDT Base:%08X Limit:%08" sBitfs(X),address,length);
+
+    DEBUG_BeginPagedContent();
+
+    DEBUG_ShowMsg("LDT Base:%08lX Limit:%08lX",(unsigned long)address,(unsigned long)length);
 	while (address<max) {
 		desc.Load(address);
-		sprintf(out1,"%04" sBitfs(X) ": b:%08X type: %02X parbg",(i<<3)|4,desc.GetBase(),desc.saved.seg.type);
-		LOG(LOG_MISC,LOG_ERROR)("%s",out1);
-		sprintf(out1,"      l:%08" sBitfs(X) " dpl : %01X  %1X%1X%1X%1X%1X",desc.GetLimit(),desc.saved.seg.dpl,desc.saved.seg.p,desc.saved.seg.avl,desc.saved.seg.r,desc.saved.seg.big,desc.saved.seg.g);
-		LOG(LOG_MISC,LOG_ERROR)("%s",out1);
+		sprintf(out1,"%04X: b:%08lX type: %02X parbg",(int)((i<<3)|4),(unsigned long)desc.GetBase(),desc.saved.seg.type);
+        DEBUG_ShowMsg("%s",out1);
+		sprintf(out1,"      l:%08lX dpl : %01X  %1X%1X%1X%1X%1X",(unsigned long)desc.GetLimit(),desc.saved.seg.dpl,desc.saved.seg.p,desc.saved.seg.avl,desc.saved.seg.r,desc.saved.seg.big,desc.saved.seg.g);
+        DEBUG_ShowMsg("%s",out1);
 		address+=8; i++;
-	};
-};
+	}
+
+    DEBUG_EndPagedContent();
+}
 
 static void LogIDT(void) {
 	char out1[512];
 	Descriptor desc;
 	Bitu address = 0;
+
+    DEBUG_BeginPagedContent();
+
 	while (address<256*8) {
 		if (cpu.idt.GetDescriptor(address,desc)) {
-			sprintf(out1,"%04" sBitfs(X) ": sel:%04" sBitfs(X) " off:%02" sBitfs(X),address/8,desc.GetSelector(),desc.GetOffset());
-			LOG(LOG_MISC,LOG_ERROR)("%s",out1);
+			sprintf(out1,"%04X: sel:%04X off:%02X",(unsigned int)(address/8),(int)desc.GetSelector(),(int)desc.GetOffset());
+            DEBUG_ShowMsg("%s",out1);
 		}
 		address+=8;
-	};
-};
+	}
+
+    DEBUG_EndPagedContent();
+}
 
 void LogPages(char* selname) {
-	char out1[512];
-	if (paging.enabled) {
-		Bitu sel = GetHexValue(selname,selname);
-		if ((sel==0x00) && ((*selname==0) || (*selname=='*'))) {
-			for (int i=0; i<0xfffff; i++) {
-				Bitu table_addr=(paging.base.page<<12)+(i >> 10)*4;
-				X86PageEntry table;
-				table.load=phys_readd(table_addr);
-				if (table.block.p) {
-					X86PageEntry entry;
-					Bitu entry_addr=(table.block.base<<12)+(i & 0x3ff)*4;
-					entry.load=phys_readd(entry_addr);
-					if (entry.block.p) {
-						sprintf(out1,"page %05Xxxx -> %04Xxxx  flags [uw] %x:%x::%x:%x [d=%x|a=%x]",
-							i,entry.block.base,entry.block.us,table.block.us,
-							entry.block.wr,table.block.wr,entry.block.d,entry.block.a);
-						LOG(LOG_MISC,LOG_ERROR)("%s",out1);
-					}
-				}
-			}
-		} else {
-			Bitu table_addr=(paging.base.page<<12)+(sel >> 10)*4;
-			X86PageEntry table;
-			table.load=phys_readd(table_addr);
-			if (table.block.p) {
-				X86PageEntry entry;
-				Bitu entry_addr=(table.block.base<<12)+(sel & 0x3ff)*4;
-				entry.load=phys_readd(entry_addr);
-				sprintf(out1,"page %05" sBitfs(X) "xxx -> %04Xxxx  flags [puw] %x:%x::%x:%x::%x:%x",sel,entry.block.base,entry.block.p,table.block.p,entry.block.us,table.block.us,entry.block.wr,table.block.wr);
-				LOG(LOG_MISC,LOG_ERROR)("%s",out1);
-			} else {
-				sprintf(out1,"pagetable %03" sBitfs(X) " not present, flags [puw] %x::%x::%x",(sel >> 10),table.block.p,table.block.us,table.block.wr);
-				LOG(LOG_MISC,LOG_ERROR)("%s",out1);
-			}
-		}
-	}
-};
+    DEBUG_BeginPagedContent();
+
+    if (paging.enabled) {
+	    char out1[512];
+	    Bitu sel = GetHexValue(selname,selname);
+	    if ((sel==0x00) && ((*selname==0) || (*selname=='*'))) {
+		    for (unsigned int i=0; i<0xfffff; i++) {
+			    Bitu table_addr=(paging.base.page<<12u)+(i >> 10u)*(Bitu)4u;
+			    X86PageEntry table;
+			    table.load=phys_readd((PhysPt)table_addr);
+			    if (table.block.p) {
+				    X86PageEntry entry;
+				    PhysPt entry_addr=(table.block.base<<12u)+(i & 0x3ffu)* 4u;
+				    entry.load=phys_readd(entry_addr);
+				    if (entry.block.p) {
+					    sprintf(out1,"page %05Xxxx -> %04Xxxx  flags [uw] %x:%x::%x:%x [d=%x|a=%x]",
+							    i,entry.block.base,entry.block.us,table.block.us,
+							    entry.block.wr,table.block.wr,entry.block.d,entry.block.a);
+					    DEBUG_ShowMsg("%s",out1);
+				    }
+			    }
+		    }
+	    } else {
+		    Bitu table_addr=(paging.base.page<<12u)+(sel >> 10u)*4u;
+		    X86PageEntry table;
+		    table.load=phys_readd((PhysPt)table_addr);
+		    if (table.block.p) {
+			    X86PageEntry entry;
+			    Bitu entry_addr=((Bitu)table.block.base<<12u)+(sel & 0x3ffu)*4u;
+			    entry.load=phys_readd((PhysPt)entry_addr);
+			    sprintf(out1,"page %05lXxxx -> %04lXxxx  flags [puw] %x:%x::%x:%x::%x:%x",
+					    (unsigned long)sel,
+					    (unsigned long)entry.block.base,
+					    entry.block.p,table.block.p,entry.block.us,table.block.us,entry.block.wr,table.block.wr);
+			    DEBUG_ShowMsg("%s",out1);
+		    } else {
+			    sprintf(out1,"pagetable %03X not present, flags [puw] %x::%x::%x",
+					    (int)(sel >> 10),
+					    (int)table.block.p,
+					    (int)table.block.us,
+					    (int)table.block.wr);
+			    DEBUG_ShowMsg("%s",out1);
+		    }
+	    }
+    }
+
+    DEBUG_EndPagedContent();
+}
+
+const char *FPU_tag(bool regvalid)
+{
+    return regvalid ? "valid" : "empty";
+}
+
+static void LogFPUInfo(void) {
+    DEBUG_BeginPagedContent();
+
+    DEBUG_ShowMsg("status: %s", fpu.sw.to_string().c_str());
+
+    for (unsigned int i=0;i < 8;i++) {
+        unsigned int adj = FPU_StackIndex(i);
+
+#if C_FPU_X86 && HAS_LONG_DOUBLE
+        DEBUG_ShowMsg(" st(%u): %s val=%.20Lg (0x%04x%08x%08x)", i, FPU_tag(fpu.regvalid[adj]),
+                      reinterpret_cast<long double&>(fpu.p_regs[adj]), fpu.p_regs[adj].m3,
+                      fpu.p_regs[adj].m2, fpu.p_regs[adj].m1);
+#elif C_FPU_X86
+        DEBUG_ShowMsg(" st(%u): %s val=0x%04x%08x%08x", i, FPU_tag(fpu.regvalid[adj]),
+                      fpu.p_regs[adj].m3, fpu.p_regs[adj].m2, fpu.p_regs[adj].m1);
+#elif HAS_LONG_DOUBLE
+        DEBUG_ShowMsg(" st(%u): %s val=%.20Lg (0x%04x%016llx)", i, FPU_tag(fpu.regvalid[adj]),
+                      fpu.regs_80[adj].v, fpu.regs_80[adj].raw.h, (unsigned long long)fpu.regs_80[adj].raw.l);
+#else
+        DEBUG_ShowMsg(" st(%u): %s use80=%u val=%.16g (0x%016llx)", i, FPU_tag(fpu.regvalid[adj]),
+                       fpu.use80[adj], fpu.regs[adj].v, (unsigned long long)fpu.regs[adj].raw);
+#endif
+    }
+
+    DEBUG_EndPagedContent();
+}
 
 static void LogCPUInfo(void) {
 	char out1[512];
-	sprintf(out1,"cr0:%08" sBitfs(X) " cr2:%08" sBitfs(X) " cr3:%08" sBitfs(X) "  cpl=%" sBitfs(x),cpu.cr0,paging.cr2,paging.cr3,cpu.cpl);
-	LOG(LOG_MISC,LOG_ERROR)("%s",out1);
-	sprintf(out1,"eflags:%08" sBitfs(X) " [vm=%" sBitfs(x) " iopl=%" sBitfs(x) " nt=%" sBitfs(x) "]",reg_flags,GETFLAG(VM)>>17,GETFLAG(IOPL)>>12,GETFLAG(NT)>>14);
-	LOG(LOG_MISC,LOG_ERROR)("%s",out1);
-	sprintf(out1,"GDT base=%08X limit=%08" sBitfs(X),cpu.gdt.GetBase(),cpu.gdt.GetLimit());
-	LOG(LOG_MISC,LOG_ERROR)("%s",out1);
-	sprintf(out1,"IDT base=%08X limit=%08" sBitfs(X),cpu.idt.GetBase(),cpu.idt.GetLimit());
-	LOG(LOG_MISC,LOG_ERROR)("%s",out1);
+
+    DEBUG_BeginPagedContent();
+
+	sprintf(out1,"cr0:%08lX cr2:%08lX cr3:%08lX  cpl=%lx",
+		(unsigned long)cpu.cr0,
+		(unsigned long)paging.cr2,
+		(unsigned long)paging.cr3,
+		(unsigned long)cpu.cpl);
+    DEBUG_ShowMsg("%s",out1);
+	sprintf(out1,"eflags:%08lX [vm=%x iopl=%x nt=%x]",
+		(unsigned long)reg_flags,
+		(int)(GETFLAG(VM)>>17),
+		(int)(GETFLAG(IOPL)>>12),
+		(int)(GETFLAG(NT)>>14));
+    DEBUG_ShowMsg("%s",out1);
+	sprintf(out1,"GDT base=%08lX limit=%08lX",
+		(unsigned long)cpu.gdt.GetBase(),
+		(unsigned long)cpu.gdt.GetLimit());
+    DEBUG_ShowMsg("%s",out1);
+	sprintf(out1,"IDT base=%08lX limit=%08lX",
+		(unsigned long)cpu.idt.GetBase(),
+		(unsigned long)cpu.idt.GetLimit());
+    DEBUG_ShowMsg("%s",out1);
 
 	Bitu sel=CPU_STR();
 	Descriptor desc;
 	if (cpu.gdt.GetDescriptor(sel,desc)) {
-		sprintf(out1,"TR selector=%04" sBitfs(X) ", base=%08X limit=%08" sBitfs(X) "*%X",sel,desc.GetBase(),desc.GetLimit(),desc.saved.seg.g?0x4000:1);
-		LOG(LOG_MISC,LOG_ERROR)("%s",out1);
+		sprintf(out1,"TR selector=%04X, base=%08lX limit=%08lX*%X",(int)sel,(unsigned long)desc.GetBase(),(unsigned long)desc.GetLimit(),desc.saved.seg.g?0x4000:1);
+        DEBUG_ShowMsg("%s",out1);
 	}
 	sel=CPU_SLDT();
 	if (cpu.gdt.GetDescriptor(sel,desc)) {
-		sprintf(out1,"LDT selector=%04" sBitfs(X) ", base=%08X limit=%08" sBitfs(X) "*%X",sel,desc.GetBase(),desc.GetLimit(),desc.saved.seg.g?0x4000:1);
-		LOG(LOG_MISC,LOG_ERROR)("%s",out1);
+		sprintf(out1,"LDT selector=%04X, base=%08lX limit=%08lX*%X",(int)sel,(unsigned long)desc.GetBase(),(unsigned long)desc.GetLimit(),desc.saved.seg.g?0x4000:1);
+        DEBUG_ShowMsg("%s",out1);
 	}
-};
+
+    DEBUG_EndPagedContent();
+}
 
 #if C_HEAVY_DEBUG
-static void LogInstruction(Bit16u segValue, Bit32u eipValue,  ofstream& out) {
+static void LogInstruction(uint16_t segValue, uint32_t eipValue,  ofstream& out) {
 	static char empty[23] = { 32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,0 };
 
 	if (cpuLogType == 3) { //Log only cs:ip.
@@ -2077,20 +5992,24 @@ static void LogInstruction(Bit16u segValue, Bit32u eipValue,  ofstream& out) {
 		return;
 	}
 
-	PhysPt start = GetAddress(segValue,eipValue);
+	PhysPt start = (PhysPt)GetAddress(segValue,eipValue);
 	char dline[200];Bitu size;
 	size = DasmI386(dline, start, reg_eip, cpu.code.big);
 	char* res = empty;
-	if (showExtend && (cpuLogType > 0) ) {
+	if (showExtend && (cpuLogType > 0)) {
 		res = AnalyzeInstruction(dline,false);
 		if (!res || !(*res)) res = empty;
 		Bitu reslen = strlen(res);
-		if (reslen < 22) memset(res + reslen, ' ',22 - reslen);
-		res[22] = 0;
-	};
+		if (reslen < 22) {
+			memset(res + reslen, ' ', 22 - reslen);
+			res[22] = 0;
+		}
+	}
 	Bitu len = strlen(dline);
-	if (len < 30) memset(dline + len,' ',30 - len);
-	dline[30] = 0;
+	if (len < 30) {
+		memset(dline + len, ' ', 30 - len);
+		dline[30] = 0;
+	}
 
 	// Get register values
 
@@ -2099,42 +6018,49 @@ static void LogInstruction(Bit16u segValue, Bit32u eipValue,  ofstream& out) {
 	} else if (cpuLogType == 1) {
 		out << setw(4) << SegValue(cs) << ":" << setw(8) << reg_eip << "  " << dline << "  " << res;
 	} else if (cpuLogType == 2) {
-		char ibytes[200]="";	char tmpc[200];
+		char ibytes[200]="";
+		char tstamp[128];
+		char tmpc[200];
 		for (Bitu i=0; i<size; i++) {
-			Bit8u value;
-			if (mem_readb_checked(start+i,&value)) sprintf(tmpc,"%s","?? ");
+			uint8_t value;
+			if (mem_readb_checked((PhysPt)(start+i),&value)) sprintf(tmpc,"%s","?? ");
 			else sprintf(tmpc,"%02X ",value);
 			strcat(ibytes,tmpc);
 		}
 		len = strlen(ibytes);
-		if (len<21) { for (Bitu i=0; i<21-len; i++) ibytes[len + i] =' '; ibytes[21]=0;} //NOTE THE BRACKETS
-		out << setw(4) << SegValue(cs) << ":" << setw(8) << reg_eip << "  " << dline << "  " << res << "  " << ibytes;
+		if (len < 21) {
+			for (Bitu i = 0; i < 21 - len; i++) ibytes[len + i] = ' ';
+			ibytes[21] = 0;
+		}
+		sprintf(tstamp,"%.6f",(double)PIC_FullIndex());
+		out << tstamp << " " << setw(4) << SegValue(cs) << ":" << setw(8) << reg_eip << "  " << dline << "  " << res << "  " << ibytes;
 	}
 
 	out << " EAX:" << setw(8) << reg_eax << " EBX:" << setw(8) << reg_ebx
-	    << " ECX:" << setw(8) << reg_ecx << " EDX:" << setw(8) << reg_edx
-	    << " ESI:" << setw(8) << reg_esi << " EDI:" << setw(8) << reg_edi
-	    << " EBP:" << setw(8) << reg_ebp << " ESP:" << setw(8) << reg_esp
-	    << " DS:"  << setw(4) << SegValue(ds)<< " ES:"  << setw(4) << SegValue(es);
+		<< " ECX:" << setw(8) << reg_ecx << " EDX:" << setw(8) << reg_edx
+		<< " ESI:" << setw(8) << reg_esi << " EDI:" << setw(8) << reg_edi
+		<< " EBP:" << setw(8) << reg_ebp << " ESP:" << setw(8) << reg_esp
+		<< " DS:"  << setw(4) << SegValue(ds)<< " ES:"  << setw(4) << SegValue(es);
 
 	if(cpuLogType == 0) {
 		out << " SS:"  << setw(4) << SegValue(ss) << " C"  << (get_CF()>0)  << " Z"   << (get_ZF()>0)
-		    << " S" << (get_SF()>0) << " O"  << (get_OF()>0) << " I"  << GETFLAGBOOL(IF);
+			<< " S" << (get_SF()>0) << " O"  << (get_OF()>0) << " I"  << GETFLAGBOOL(IF);
 	} else {
 		out << " FS:"  << setw(4) << SegValue(fs) << " GS:"  << setw(4) << SegValue(gs)
-		    << " SS:"  << setw(4) << SegValue(ss)
-		    << " CF:"  << (get_CF()>0)  << " ZF:"   << (get_ZF()>0)  << " SF:"  << (get_SF()>0)
-		    << " OF:"  << (get_OF()>0)  << " AF:"   << (get_AF()>0)  << " PF:"  << (get_PF()>0)
-		    << " IF:"  << GETFLAGBOOL(IF);
+			<< " SS:"  << setw(4) << SegValue(ss)
+			<< " CF:"  << (get_CF()>0)  << " ZF:"   << (get_ZF()>0)  << " SF:"  << (get_SF()>0)
+			<< " OF:"  << (get_OF()>0)  << " AF:"   << (get_AF()>0)  << " PF:"  << (get_PF()>0)
+			<< " IF:"  << GETFLAGBOOL(IF);
 	}
 	if(cpuLogType == 2) {
 		out << " TF:" << GETFLAGBOOL(TF) << " VM:" << GETFLAGBOOL(VM) <<" FLG:" << setw(8) << reg_flags
-		    << " CR0:" << setw(8) << cpu.cr0;
+			<< " CR0:" << setw(8) << cpu.cr0;
 	}
 	out << endl;
-};
+}
 #endif
 
+#if 0
 // DEBUG.COM stuff
 
 class DEBUG : public Program {
@@ -2151,7 +6077,7 @@ public:
 			return;
 		}
 
-		Bit16u commandNr = 1;
+		uint16_t commandNr = 1;
 		if (!cmd->FindCommand(commandNr++,temp_line)) return;
 		// Get filename
 		char filename[128];
@@ -2169,10 +6095,10 @@ public:
 		// Start new shell and execute prog
 		active = true;
 		// Save cpu state....
-		Bit16u oldcs	= SegValue(cs);
-		Bit32u oldeip	= reg_eip;
-		Bit16u oldss	= SegValue(ss);
-		Bit32u oldesp	= reg_esp;
+		uint16_t oldcs	= SegValue(cs);
+		uint32_t oldeip	= reg_eip;
+		uint16_t oldss	= SegValue(ss);
+		uint32_t oldesp	= reg_esp;
 
 		// Start shell
 		DOS_Shell shell;
@@ -2188,76 +6114,143 @@ public:
 private:
 	bool	active;
 };
+#endif
 
-void DEBUG_CheckExecuteBreakpoint(Bit16u seg, Bit32u off)
+void DEBUG_CheckExecuteBreakpoint(uint16_t seg, uint32_t off)
 {
+#if !defined(OSFREE)
+# if C_DEBUG
+    if (debugger_break_on_exec) {
+#  if defined(C_DOSBOX_AGENT)
+        // The new entry breakpoint is created at the current CS:IP. The
+		// existing bulk activation intentionally skips that address, so arm
+		// this one explicitly before preserving the other breakpoint state.
+		CBreakpoint* const entry_breakpoint = CBreakpoint::AddBreakpoint(seg,off,true);
+		entry_breakpoint->Activate(true);
+        CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip);
+		agent_entry_breakpoint_sequence.fetch_add(1, std::memory_order_relaxed);
+#  else
+        CBreakpoint::AddBreakpoint(seg, off, true);
+        CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs) + reg_eip);
+#  endif
+        debugger_break_on_exec = false;
+    }
+# endif
+#endif
+#if 0
 	if (pDebugcom && pDebugcom->IsActive()) {
 		CBreakpoint::AddBreakpoint(seg,off,true);
 		CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip);
 		pDebugcom = 0;
 	};
-};
+#endif
+}
 
 Bitu DEBUG_EnableDebugger(void)
 {
 	exitLoop = true;
-	DEBUG_Enable(true);
-	CPU_Cycles=CPU_CycleLeft=0;
-	return 0;
-};
 
-static void DEBUG_ProgramStart(Program * * make) {
-	*make=new DEBUG;
+	if (!debugging || (debugging && debug_running))
+		DEBUG_Enable_Handler(true);
+
+	CPU_CycleLeft += CPU_Cycles;
+	CPU_Cycles = 0;
+	return 0;
 }
 
 // INIT
 
+void DBGBlock::set_data_view(unsigned int view) {
+    void DrawBars(void);
+
+    if (data_view != view) {
+        data_view  = view;
+
+        if (win_data) wclear(win_data);
+
+        switch (view) {
+            case DATV_SEGMENTED:
+                win_title[DBGBlock::WINI_DATA] = "Data view (segmented)";
+                break;
+            case DATV_VIRTUAL:
+                win_title[DBGBlock::WINI_DATA] = "Data view (virtual)";
+                break;
+            case DATV_PHYSICAL:
+                win_title[DBGBlock::WINI_DATA] = "Data view (physical)";
+                break;
+        }
+
+        DrawBars();
+    }
+}
+
 void DEBUG_SetupConsole(void) {
+	if (dbg.win_main == NULL) {
+        LOG(LOG_MISC, LOG_DEBUG)("DEBUG_SetupConsole initializing GUI");
+
+        dbg.set_data_view(DBGBlock::DATV_SEGMENTED);
+
 #ifdef WIN32
-	WIN32_Console();
+		WIN32_Console();
 #else
-	tcgetattr(0,&consolesettings);
-	//curses must be inited first in order to catch the resize (is an event)
-//	printf("\e[8;50;80t"); //resize terminal
-//	fflush(NULL);
-#endif
-	memset((void *)&dbg,0,sizeof(dbg));
-	debugging=false;
-//	dbg.active_win=3;
-	/* Start the Debug Gui */
-	DBGUI_StartUp();
+		tcgetattr(0,&consolesettings);
+#endif	
+		//	dbg.active_win=3;
+		/* Start the Debug Gui */
+		DBGUI_StartUp();
+	}
 }
 
 void DEBUG_ShutDown(Section * /*sec*/) {
+	TIMER_DelTickHandler(ControlServer_Poll);
+	ControlServer_Stop();
+
 	CBreakpoint::DeleteAll();
 	CDebugVar::DeleteAll();
-	curs_set(old_cursor_state);
-	endwin();
+	if (dbg.win_main != NULL) {
+        LOG(LOG_MISC, LOG_DEBUG)("DEBUG_Shutdown freeing ncurses state");
+		curs_set(old_cursor_state);
+
+        void DEBUG_GUI_DestroySubWindows(void);
+        DEBUG_GUI_DestroySubWindows();
+
+//      if (dbg.win_main) delwin(dbg.win_main);
+		dbg.win_main = NULL;
+
+        endwin();
+
 #ifndef WIN32
-	tcsetattr(0, TCSANOW,&consolesettings);
-//	printf("\e[0m\e[2J"); //Seems to destroy scrolling
-//	printf("\ec"); //Doesn't seem to be needed anymore
-//	fflush(NULL);
+		tcsetattr(0,TCSANOW,&consolesettings);
 #endif
+	}
 }
 
 Bitu debugCallback;
 
-void DEBUG_Init(Section* sec) {
+void DEBUG_ReinitCallback(void) {
+    /* this is REQUIRED after loading a custom BIOS */
+	debugCallback=CALLBACK_Allocate();
+	CALLBACK_Setup(debugCallback,DEBUG_EnableDebugger,CB_RETF,"debugger");
+}
 
-//	MSG_Add("DEBUG_CONFIGFILE_HELP","Debugger related options.\n");
-	DEBUG_DrawScreen();
-	/* Add some keyhandlers */
-	MAPPER_AddHandler(DEBUG_Enable,MK_pause,MMOD2,"debugger","Debugger");
+void DEBUG_Init() {
+    LOG(LOG_MISC, LOG_DEBUG)("Initializing debug system");
+
+	Section_prop *section = static_cast<Section_prop *>(control->GetSection("dosbox"));
+	const int mcp_server_port = section != NULL ? section->Get_int("mcp_server") : 0;
+	if (mcp_server_port > 0) {
+		ControlServer_Start(static_cast<uint16_t>(mcp_server_port));
+		TIMER_AddTickHandler(ControlServer_Poll);
+	}
+
 	/* Reset code overview and input line */
 	memset((void*)&codeViewData,0,sizeof(codeViewData));
-	/* setup debug.com */
-	PROGRAMS_MakeFile("DEBUG.COM",DEBUG_ProgramStart);
 	/* Setup callback */
 	debugCallback=CALLBACK_Allocate();
 	CALLBACK_Setup(debugCallback,DEBUG_EnableDebugger,CB_RETF,"debugger");
+
 	/* shutdown function */
-	sec->AddDestroyFunction(&DEBUG_ShutDown);
+	AddExitFunction(AddExitFunctionFuncPair(DEBUG_ShutDown));
 }
 
 // DEBUGGING VAR STUFF
@@ -2265,31 +6258,37 @@ void DEBUG_Init(Section* sec) {
 void CDebugVar::InsertVariable(char* name, PhysPt adr)
 {
 	varList.push_back(new CDebugVar(name,adr));
-};
+}
 
 void CDebugVar::DeleteAll(void)
 {
 	std::vector<CDebugVar*>::iterator i;
-	CDebugVar* bp;
-	for(i=varList.begin(); i != varList.end(); i++) {
-		bp = static_cast<CDebugVar*>(*i);
+	for(i=varList.begin(); i != varList.end(); ++i) {
+		CDebugVar* bp = *i;
 		delete bp;
-	};
+	}
 	(varList.clear)();
-};
+}
 
 CDebugVar* CDebugVar::FindVar(PhysPt pt)
 {
-	if (varList.empty()) return 0;
+	if (varList.empty()) return nullptr;
 
 	std::vector<CDebugVar*>::size_type s = varList.size();
-	CDebugVar* bp;
 	for(std::vector<CDebugVar*>::size_type i = 0; i != s; i++) {
-		bp = static_cast<CDebugVar*>(varList[i]);
+		CDebugVar* bp = varList[i];
 		if (bp->GetAdr() == pt) return bp;
-	};
-	return 0;
-};
+	}
+	return nullptr;
+}
+
+CDebugVar* CDebugVar::FindVar(const std::string& name)
+{
+	for (auto* variable : varList) {
+		if (strcasecmp(name.c_str(), variable->GetName()) == 0) return variable;
+	}
+	return nullptr;
+}
 
 bool CDebugVar::SaveVars(char* name) {
 	if (varList.size() > 65535) return false;
@@ -2298,22 +6297,22 @@ bool CDebugVar::SaveVars(char* name) {
 	if (!f) return false;
 
 	// write number of vars
-	Bit16u num = (Bit16u)varList.size();
+	uint16_t num = (uint16_t)varList.size();
 	fwrite(&num,1,sizeof(num),f);
 
 	std::vector<CDebugVar*>::iterator i;
 	CDebugVar* bp;
-	for(i=varList.begin(); i != varList.end(); i++) {
-		bp = static_cast<CDebugVar*>(*i);
+	for(i=varList.begin(); i != varList.end(); ++i) {
+		bp = *i;
 		// name
 		fwrite(bp->GetName(),1,16,f);
 		// adr
 		PhysPt adr = bp->GetAdr();
 		fwrite(&adr,1,sizeof(adr),f);
-	};
+	}
 	fclose(f);
 	return true;
-};
+}
 
 bool CDebugVar::LoadVars(char* name)
 {
@@ -2321,76 +6320,78 @@ bool CDebugVar::LoadVars(char* name)
 	if (!f) return false;
 
 	// read number of vars
-	Bit16u num;
+	uint16_t num;
 	if (fread(&num,sizeof(num),1,f) != 1) {
 		fclose(f);
 		return false;
 	}
-	for (Bit16u i=0; i<num; i++) {
-		char name[16];
+
+	for (uint16_t i=0; i<num; i++) {
+		char name2[16];
 		// name
-		if (fread(name,16,1,f) != 1) break;
+		if (fread(name2,16,1,f) != 1) break;
 		// adr
 		PhysPt adr;
 		if (fread(&adr,sizeof(adr),1,f) != 1) break;
 		// insert
-		InsertVariable(name,adr);
-	};
+		InsertVariable(name2,adr);
+	}
 	fclose(f);
 	return true;
-};
+}
 
-static void SaveMemory(Bit16u seg, Bit32u ofs1, Bit32u num) {
-	FILE* f = fopen("MEMDUMP.TXT","wt");
-	if (!f) {
-		DEBUG_ShowMsg("DEBUG: Memory dump failed.\n");
+static void SaveMemory(const char *filename, uint16_t seg, uint32_t ofs1, uint32_t num) {
+	auto address = GetAddress(seg, ofs1);
+	std::ofstream file(filename);
+	if (!file.is_open()) {
+		DEBUG_ShowMsg("DEBUG: Unable to open %s for writing.\n", filename);
 		return;
 	}
 
-	char buffer[128];
-	char temp[16];
-
-	while (num>16) {
-		sprintf(buffer,"%04X:%04X   ",seg,ofs1);
-		for (Bit16u x=0; x<16; x++) {
-			Bit8u value;
-			if (mem_readb_checked(GetAddress(seg,ofs1+x),&value)) sprintf(temp,"%s","?? ");
-			else sprintf(temp,"%02X ",value);
-			strcat(buffer,temp);
+	while (num > 0) {
+		auto row_size = num < 16 ? num : 16;
+		std::ostringstream row;
+		row << std::uppercase << std::hex << std::setfill('0')
+		    << std::setw(4) << seg << ':' << std::setw(4) << ofs1 << "   ";
+		for (uint32_t x = 0; x < row_size; ++x) {
+			uint8_t value = 0;
+			if (mem_readb_checked(address++,&value)) {
+				row << "?? ";
+			} else {
+				row << std::setw(2) << static_cast<unsigned int>(value) << ' ';
+			}
 		}
-		ofs1+=16;
-		num-=16;
-
-		fprintf(f,"%s\n",buffer);
-	}
-	if (num>0) {
-		sprintf(buffer,"%04X:%04X   ",seg,ofs1);
-		for (Bit16u x=0; x<num; x++) {
-			Bit8u value;
-			if (mem_readb_checked(GetAddress(seg,ofs1+x),&value)) sprintf(temp,"%s","?? ");
-			else sprintf(temp,"%02X ",value);
-			strcat(buffer,temp);
+		file << row.str() << '\n';
+		if (!file) {
+			DEBUG_ShowMsg("DEBUG: Memory dump failed.\n");
+			return;
 		}
-		fprintf(f,"%s\n",buffer);
+		ofs1 += row_size;
+		num -= row_size;
 	}
-	fclose(f);
+	file.close();
 	DEBUG_ShowMsg("DEBUG: Memory dump success.\n");
 }
 
-static void SaveMemoryBin(Bit16u seg, Bit32u ofs1, Bit32u num) {
-	FILE* f = fopen("MEMDUMP.BIN","wb");
-	if (!f) {
-		DEBUG_ShowMsg("DEBUG: Memory binary dump failed.\n");
+static void SaveMemoryBin(const char *filename, uint16_t seg, uint32_t ofs1, uint32_t num) {
+	auto address = GetAddress(seg, ofs1);
+	std::ofstream file(filename, std::ios::binary);
+	if (!file.is_open()) {
+		DEBUG_ShowMsg("DEBUG: Unable to open %s for writing.\n", filename);
 		return;
 	}
 
-	for (Bitu x = 0; x < num;x++) {
-		Bit8u val;
-		if (mem_readb_checked(GetAddress(seg,ofs1+x),&val)) val=0;
-		fwrite(&val,1,1,f);
+	for (uint32_t x = 0; x < num; ++x) {
+		uint8_t value = 0;
+		mem_readb_checked(address++, &value);
+		file.write((const char*)&value, sizeof(value));
+		if (!file) {
+			DEBUG_ShowMsg("DEBUG: Memory binary dump failed.\n");
+			return;
+		}
 	}
 
-	fclose(f);
+	file.close();
 	DEBUG_ShowMsg("DEBUG: Memory dump binary success.\n");
 }
 
@@ -2402,8 +6403,20 @@ static void OutputVecTable(char* filename) {
 		return;
 	}
 
-	for (int i=0; i<256; i++)
-		fprintf(f,"INT %02X:  %04X:%04X\n", i, mem_readw(i*4+2), mem_readw(i*4));
+    for(unsigned int i = 0; i < 256; i++) {
+        if(cpu.pmode) {
+            Descriptor gate;
+            if(cpu.idt.GetDescriptor((Bitu)i << 3u, gate)) {
+                fprintf(f, "INT %02X:  %04X:%04X\n", i, (int)gate.GetSelector(), (int)gate.GetOffset());
+            }
+            else {
+                DEBUG_ShowMsg("INTVEC unable to retrieve vector");
+            }
+        }
+        else {
+            fprintf(f, "INT %02X:  %04X:%04X\n", i, mem_readw(i * 4u + 2u), mem_readw(i * 4u));
+        }
+    }
 
 	fclose(f);
 	DEBUG_ShowMsg("DEBUG: Interrupt vector table written to %s.\n", filename);
@@ -2413,7 +6426,6 @@ static void OutputVecTable(char* filename) {
 static void DrawVariables(void) {
 	if (CDebugVar::varList.empty()) return;
 
-	CDebugVar *dv;
 	char buffer[DEBUG_VAR_BUF_LEN];
 	std::vector<CDebugVar*>::size_type s = CDebugVar::varList.size();
 	bool windowchanges = false;
@@ -2425,8 +6437,8 @@ static void DrawVariables(void) {
 			break;
 		}
 
-		dv = static_cast<CDebugVar*>(CDebugVar::varList[i]);
-		Bit16u value;
+		CDebugVar *dv = CDebugVar::varList[i];
+		uint16_t value;
 		bool varchanges = false;
 		bool has_no_value = mem_readw_checked(dv->GetAdr(),&value);
 		if (has_no_value) {
@@ -2435,7 +6447,7 @@ static void DrawVariables(void) {
 			varchanges = true;
 		} else {
 			if ( dv->HasValue() && dv->GetValue() == value) {
-				; //It already had a value and it didn't change (most likely case)
+				//It already had a value and it didn't change (most likely case)
 			} else {
 				dv->SetValue(true,value);
 				snprintf(buffer,DEBUG_VAR_BUF_LEN, "0x%04x", value);
@@ -2444,41 +6456,41 @@ static void DrawVariables(void) {
 		}
 
 		if (varchanges) {
-			int y = i / 3;
-			int x = (i % 3) * 26;
-			mvwprintw(dbg.win_var, y, x, dv->GetName());
-			mvwprintw(dbg.win_var, y,  (x + DEBUG_VAR_BUF_LEN + 1) , buffer);
+			unsigned int y = (unsigned int)(i / 3u);
+			unsigned int x = (i % 3u) * 26u;
+			mvwprintw(dbg.win_var, (int)y,  (int)x, "%s", dv->GetName());
+			mvwprintw(dbg.win_var, (int)y, ((int)x + DEBUG_VAR_BUF_LEN + 1), "%s", buffer);
 			windowchanges = true; //Something has changed in this window
 		}
 	}
 
 	if (windowchanges) wrefresh(dbg.win_var);
-};
+}
 #undef DEBUG_VAR_BUF_LEN
 // HEAVY DEBUGGING STUFF
 
 #if C_HEAVY_DEBUG
 
-const Bit32u LOGCPUMAX = 20000;
+const uint32_t LOGCPUMAX = 20000;
 
-static Bit32u logCount = 0;
+static uint32_t logCount = 0;
 
 struct TLogInst {
-	Bit16u s_cs;
-	Bit32u eip;
-	Bit32u eax;
-	Bit32u ebx;
-	Bit32u ecx;
-	Bit32u edx;
-	Bit32u esi;
-	Bit32u edi;
-	Bit32u ebp;
-	Bit32u esp;
-	Bit16u s_ds;
-	Bit16u s_es;
-	Bit16u s_fs;
-	Bit16u s_gs;
-	Bit16u s_ss;
+	uint16_t s_cs;
+	uint32_t eip;
+	uint32_t eax;
+	uint32_t ebx;
+	uint32_t ecx;
+	uint32_t edx;
+	uint32_t esi;
+	uint32_t edi;
+	uint32_t ebp;
+	uint32_t esp;
+	uint16_t s_ds;
+	uint16_t s_es;
+	uint16_t s_fs;
+	uint16_t s_gs;
+	uint16_t s_ss;
 	bool c;
 	bool z;
 	bool s;
@@ -2486,17 +6498,23 @@ struct TLogInst {
 	bool a;
 	bool p;
 	bool i;
+	uint32_t flags;
 	char dline[31];
 	char res[23];
 };
 
 TLogInst logInst[LOGCPUMAX];
+#if defined(C_DOSBOX_AGENT)
+static bool agent_trace_active = false;
+static uint32_t agent_trace_remaining = 0;
+#endif
+static vector<DEBUG_AgentTraceEvent> agent_trace_events;
 
 void DEBUG_HeavyLogInstruction(void) {
 
 	static char empty[23] = { 32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,0 };
 
-	PhysPt start = GetAddress(SegValue(cs),reg_eip);
+	PhysPt start = (PhysPt)GetAddress(SegValue(cs),reg_eip);
 	char dline[200];
 	DasmI386(dline, start, reg_eip, cpu.code.big);
 	char* res = empty;
@@ -2504,9 +6522,11 @@ void DEBUG_HeavyLogInstruction(void) {
 		res = AnalyzeInstruction(dline,false);
 		if (!res || !(*res)) res = empty;
 		Bitu reslen = strlen(res);
-		if (reslen < 22) memset(res + reslen, ' ',22 - reslen);
-		res[22] = 0;
-	};
+        if (reslen < 22) {
+            memset(res + reslen, ' ', 22 - reslen);
+            res[22] = 0;
+        }
+	}
 
 	Bitu len = strlen(dline);
 	if (len < 30) memset(dline + len,' ',30 - len);
@@ -2537,9 +6557,71 @@ void DEBUG_HeavyLogInstruction(void) {
 	inst.a    = get_AF()>0;
 	inst.p    = get_PF()>0;
 	inst.i    = GETFLAGBOOL(IF);
+	inst.flags = static_cast<uint32_t>(reg_flags);
 
 	if (++logCount >= LOGCPUMAX) logCount = 0;
-};
+}
+
+#if defined(C_DEBUG) && defined(C_DOSBOX_AGENT)
+bool DEBUG_AgentStartTrace(const uint32_t instruction_count)
+{
+	if (instruction_count == 0 || agent_trace_active)
+		return false;
+	agent_trace_events.clear();
+	agent_trace_events.reserve(instruction_count);
+	agent_trace_remaining = instruction_count;
+	agent_trace_active = true;
+	return true;
+}
+
+bool DEBUG_AgentStopTrace(uint32_t* event_count)
+{
+	if (event_count == nullptr)
+		return false;
+	agent_trace_active = false;
+	agent_trace_remaining = 0;
+	*event_count = static_cast<uint32_t>(agent_trace_events.size());
+	return true;
+}
+
+bool DEBUG_AgentTraceIsActive(void)
+{
+	return agent_trace_active;
+}
+
+void DEBUG_AgentCopyTraceEvents(vector<DEBUG_AgentTraceEvent>* events)
+{
+	if (events != nullptr)
+		*events = agent_trace_events;
+}
+
+static void DEBUG_AgentCaptureTraceEvent(void)
+{
+	DEBUG_HeavyLogInstruction();
+	const uint32_t last_index = logCount == 0 ? LOGCPUMAX - 1 : logCount - 1;
+	const TLogInst& inst = logInst[last_index];
+	DEBUG_AgentTraceEvent event;
+	event.cs = inst.s_cs;
+	event.instruction_pointer = inst.eip;
+	event.eax = inst.eax;
+	event.ebx = inst.ebx;
+	event.ecx = inst.ecx;
+	event.edx = inst.edx;
+	event.esi = inst.esi;
+	event.edi = inst.edi;
+	event.ebp = inst.ebp;
+	event.esp = inst.esp;
+	event.ds = inst.s_ds;
+	event.es = inst.s_es;
+	event.fs = inst.s_fs;
+	event.gs = inst.s_gs;
+	event.ss = inst.s_ss;
+	event.flags = inst.flags;
+	event.instruction = inst.dline;
+	event.analysis = inst.res;
+	agent_trace_events.push_back(event);
+}
+#endif
 
 void DEBUG_HeavyWriteLogInstruction(void) {
 	if (!logHeavy) return;
@@ -2553,7 +6635,7 @@ void DEBUG_HeavyWriteLogInstruction(void) {
 		return;
 	}
 	out << hex << noshowbase << setfill('0') << uppercase;
-	Bit32u startLog = logCount;
+	uint32_t startLog = logCount;
 	do {
 		// Write Instructions
 		TLogInst & inst = logInst[startLog];
@@ -2578,10 +6660,20 @@ void DEBUG_HeavyWriteLogInstruction(void) {
 
 	out.close();
 	DEBUG_ShowMsg("DEBUG: Done.\n");
-};
+}
 
 bool DEBUG_HeavyIsBreakpoint(void) {
-	static Bitu zero_count = 0;
+#if defined(C_DOSBOX_AGENT)
+	const bool agent_trace_was_active = agent_trace_active;
+    if (agent_trace_active) {
+		DEBUG_AgentCaptureTraceEvent();
+		if (--agent_trace_remaining == 0) {
+			agent_trace_active = false;
+			DEBUG_EnableDebugger();
+			return true;
+		}
+	}
+#endif
 	if (cpuLog) {
 		if (cpuLogCounter>0) {
 			LogInstruction(SegValue(cs),reg_eip,cpuLogFile);
@@ -2597,9 +6689,14 @@ bool DEBUG_HeavyIsBreakpoint(void) {
 		}
 	}
 	// LogInstruction
-	if (logHeavy) DEBUG_HeavyLogInstruction();
+	if (logHeavy
+#if defined (C_DOSBOX_AGENT)
+        && !agent_trace_was_active
+#endif
+       ) DEBUG_HeavyLogInstruction();
 	if (zeroProtect) {
-		Bit32u value = 0;
+		static Bitu zero_count = 0;
+		uint32_t value = 0;
 		if (!mem_readd_checked(SegPhys(cs)+reg_eip,&value)) {
 			if (value == 0) zero_count++;
 			else zero_count = 0;
@@ -2617,9 +6714,17 @@ bool DEBUG_HeavyIsBreakpoint(void) {
 	return false;
 }
 
+/* this is for the BIOS, to stop the log upon BIOS POST. */
+void DEBUG_StopLog(void) {
+	if (cpuLog) {
+        cpuLogCounter = 0;
+        cpuLogFile.close();
+        DEBUG_ShowMsg("DEBUG: cpu log LOGCPU.TXT stopped\n");
+        cpuLog = false;
+    }
+}
+
 #endif // HEAVY DEBUG
 
 
 #endif // DEBUG
-
-

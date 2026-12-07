@@ -27,20 +27,20 @@
 class CSerialDummy : public CSerial {
 public:
 	CSerialDummy(Bitu id, CommandLine* cmd);
-	~CSerialDummy();
+	virtual ~CSerialDummy();
 
-	void setRTSDTR(bool rts, bool dtr);
-	void setRTS(bool val);
-	void setDTR(bool val);
+	void setRTSDTR(bool rts, bool dtr) override;
+	void setRTS(bool val) override;
+	void setDTR(bool val) override;
 
-	void updatePortConfig(Bit16u, Bit8u lcr);
-	void updateMSR();
-	void transmitByte(Bit8u val, bool first);
-	void setBreak(bool value);
-	void handleUpperEvent(Bit16u type);
+	void updatePortConfig(double, uint8_t lcr) override;
+	void updateMSR() override;
+	void transmitByte(uint8_t val, bool first) override;
+	void setBreak(bool value) override;
+	void handleUpperEvent(uint16_t type) override;
 
 #ifdef CHECKIT_TESTPLUG
-	Bit8u loopbackdata;
+	uint8_t loopbackdata;
 #endif
 
 };

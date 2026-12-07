@@ -55,7 +55,7 @@
 
   28/03/2005 : Sebastien Chevalier
   Update th SN76496Write func, according to SN76489 doc found on SMSPower.
-   - On write with 0x80 set to 0, when LastRegister is other then TONE,
+   - On write with 0x80 set to 0, when LastRegister is other than TONE,
    the function is similar than update with 0x80 set to 1
 
   23/04/2007 : Lord Nightmare
@@ -279,7 +279,7 @@ void sn76496_base_device::device_start()
 	{
 		// limit volume to avoid clipping
 		if (out > MAX_OUTPUT / 4) m_vol_table[i] = MAX_OUTPUT / 4;
-		else m_vol_table[i] = out;
+		else m_vol_table[i] = (int32_t)out;
 
 		out /= 1.258925412; /* = 10 ^ (2/20) = 2dB */
 	}
@@ -297,6 +297,9 @@ void sn76496_base_device::device_clock_changed()
 
 WRITE8_MEMBER( sn76496_base_device::stereo_w )
 {
+    (void)offset;
+    (void)space;
+    (void)data;
 //	m_sound->update();
 //	if (m_stereo) m_stereo_mask = data;
 //	else fatalerror("sn76496_base_device: Call to stereo write with mono chip!\n");
@@ -364,6 +367,8 @@ void sn76496_base_device::write(uint8_t data)
 
 WRITE8_MEMBER( sn76496_base_device::write )
 {
+    (void)offset;
+    (void)space;
 	write(data);
 }
 
@@ -389,9 +394,11 @@ void sn76496_base_device::countdown_cycles()
 
 void sn76496_base_device::sound_stream_update(sound_stream &stream, stream_sample_t **inputs, stream_sample_t **outputs, int samples)
 {
+    (void)stream;
+    (void)inputs;
 	int i;
 	stream_sample_t *lbuffer = outputs[0];
-	stream_sample_t *rbuffer = (m_stereo)? outputs[1] : 0;//nullptr;
+	stream_sample_t *rbuffer = (m_stereo)? outputs[1] : nullptr;
 
 	int16_t out;
 	int16_t out2 = 0;
@@ -427,7 +434,7 @@ void sn76496_base_device::sound_stream_update(sound_stream &stream, stream_sampl
 				// if noisemode is 1, both taps are enabled
 				// if noisemode is 0, the lower tap, whitenoisetap2, is held at 0
 				// The != was a bit-XOR (^) before
-				if (((m_RNG & m_whitenoise_tap1)!=0) != (((m_RNG & m_whitenoise_tap2)!=(m_ncr_style_psg?m_whitenoise_tap2:0)) && in_noise_mode()))
+				if (((m_RNG & m_whitenoise_tap1)!=0) != (((m_RNG & m_whitenoise_tap2)!=(m_ncr_style_psg?(uint32_t)m_whitenoise_tap2:0)) && in_noise_mode()))
 				{
 					m_RNG >>= 1;
 					m_RNG |= m_feedback_mask;
@@ -480,6 +487,47 @@ void sn76496_base_device::convert_samplerate(int32_t target_rate) {
 	//Simple 10 bit shift for samplerate conversion
 	rate_add = (int32_t)( RATE_MAX * (target_rate / (double)sample_rate) );
 	rate_counter = 0;
+}
+
+void sn76496_base_device::SaveState( std::ostream& stream ) {
+    WRITE_POD(&m_vol_table, m_vol_table);
+    WRITE_POD(&m_register, m_register);
+    WRITE_POD(&m_last_register, m_last_register);
+    WRITE_POD(&m_volume, m_volume);
+    WRITE_POD(&m_RNG, m_RNG);
+    //WRITE_POD(&m_clock_divider, m_clock_divider);
+    WRITE_POD(&m_current_clock, m_current_clock);
+    //WRITE_POD(&m_feedback_mask, m_feedback_mask);
+    //WRITE_POD(&m_whitenoise_tap1, m_whitenoise_tap1);
+    //WRITE_POD(&m_whitenoise_tap2, m_whitenoise_tap2);
+    //WRITE_POD(&m_negate, m_negate);
+    //WRITE_POD(&m_stereo, m_stereo);
+    WRITE_POD(&m_stereo_mask, m_stereo_mask);
+    WRITE_POD(&m_period, m_period);
+    WRITE_POD(&m_count, m_count);
+    WRITE_POD(&m_output, m_output);
+    WRITE_POD(&m_cycles_to_ready, m_cycles_to_ready);
+    //WRITE_POD(&m_sega_style_psg, m_sega_style_psg);
+}
+void sn76496_base_device::LoadState( std::istream& stream ) {
+    READ_POD(&m_vol_table, m_vol_table);
+    READ_POD(&m_register, m_register);
+    READ_POD(&m_last_register, m_last_register);
+    READ_POD(&m_volume, m_volume);
+    READ_POD(&m_RNG, m_RNG);
+    //READ_POD(&m_clock_divider, m_clock_divider);
+    READ_POD(&m_current_clock, m_current_clock);
+    //READ_POD(&m_feedback_mask, m_feedback_mask);
+    //READ_POD(&m_whitenoise_tap1, m_whitenoise_tap1);
+    //READ_POD(&m_whitenoise_tap2, m_whitenoise_tap2);
+    //READ_POD(&m_negate, m_negate);
+    //READ_POD(&m_stereo, m_stereo);
+    READ_POD(&m_stereo_mask, m_stereo_mask);
+    READ_POD(&m_period, m_period);
+    READ_POD(&m_count, m_count);
+    READ_POD(&m_output, m_output);
+    READ_POD(&m_cycles_to_ready, m_cycles_to_ready);
+    //READ_POD(&m_sega_style_psg, m_sega_style_psg);
 }
 
 void sn76496_base_device::register_for_save_states()

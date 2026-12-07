@@ -3,6 +3,8 @@
 
 
 #include "dosbox.h"
+#include "logging.h"
+
 #if defined(_MSC_VER) && (_MSC_VER  <= 1500) 
 #include <SDL.h>
 #else
@@ -22,10 +24,10 @@
 #define M_PI           3.14159265358979323846
 #endif
 
-typedef Bit16s stream_sample_t;
+typedef int16_t stream_sample_t;
 
-typedef Bit8u u8;
-typedef Bit32u u32;
+typedef uint8_t u8;
+typedef uint32_t u32;
 
 class device_t;
 struct machine_config;
@@ -56,6 +58,9 @@ public:
 	sound_stream temp;
 
 	sound_stream* stream_alloc(int whatever, int channels, int size) {
+        (void)whatever;
+        (void)channels;
+        (void)size;
 		return &temp;
 	};
 	
@@ -63,7 +68,11 @@ public:
 	virtual void sound_stream_update(sound_stream &stream, stream_sample_t **inputs, stream_sample_t **outputs, int samples) = 0;
 
 	device_sound_interface(const machine_config &mconfig, device_t& _device) {
+        (void)mconfig;
+        (void)_device;
 	}
+
+	virtual ~device_sound_interface() noexcept = default;
 
 };
 
@@ -71,6 +80,7 @@ struct attotime {
 	int whatever;
 
 	static attotime from_hz(int hz) {
+        (void)hz;
 		return attotime();
 	}
 };
@@ -107,6 +117,8 @@ public:
 		vsprintf(buf,format,msg);
 		va_end(msg);
 		LOG(LOG_MISC,LOG_NORMAL)("%s",buf);
+#else
+        (void)format;//UNUSED
 #endif
 	}
 
@@ -118,9 +130,22 @@ public:
 	}
 
 	void save_item(int wtf, int blah= 0) {
+        (void)wtf;
+        (void)blah;
 	}
 
 	device_t(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 _clock) : clockRate( _clock ) {
+        (void)mconfig;
+        (void)type;
+        (void)tag;
+        (void)owner;
+	}
+
+	void SaveState( std::ostream& stream ) {
+	    WRITE_POD( &clockRate, clockRate );
+	}
+	void LoadState( std::istream& stream ) {
+	    READ_POD( &clockRate, clockRate );
 	}
 
 	virtual ~device_t() {
@@ -128,10 +153,6 @@ public:
 };
 
 
-
-static void auto_free(const device_t::machine_t& machine, void * buffer) {
-	free(buffer);
-}
 
 #define auto_alloc_array_clear(m, t, c) calloc(c, sizeof(t) )
 #define auto_alloc_clear(m, t) static_cast<t*>( calloc(1, sizeof(t) ) )

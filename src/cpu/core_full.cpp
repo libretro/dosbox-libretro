@@ -21,6 +21,7 @@
 #include "pic.h"
 #include "regs.h"
 #include "cpu.h"
+#include "logging.h"
 #include "lazyflags.h"
 #include "paging.h"
 #include "fpu.h"
@@ -28,6 +29,11 @@
 #include "inout.h"
 #include "callback.h"
 
+extern bool do_lds_wraparound;
+extern bool ignore_opcode_63;
+
+#define CPU_OMIT_8086
+#define CPU_CORE CPU_ARCHTYPE_386
 
 typedef PhysPt EAPoint;
 #define SegBase(c)	SegPhys(c)
@@ -36,9 +42,9 @@ typedef PhysPt EAPoint;
 #define LoadMw(off) mem_readw_inline(off)
 #define LoadMd(off) mem_readd_inline(off)
 
-#define LoadMbs(off) (Bit8s)(LoadMb(off))
-#define LoadMws(off) (Bit16s)(LoadMw(off))
-#define LoadMds(off) (Bit32s)(LoadMd(off))
+#define LoadMbs(off) (int8_t)(LoadMb(off))
+#define LoadMws(off) (int16_t)(LoadMw(off))
+#define LoadMds(off) (int32_t)(LoadMd(off))
 
 #define SaveMb(off,val)	mem_writeb_inline(off,val)
 #define SaveMw(off,val)	mem_writew_inline(off,val)
@@ -47,7 +53,10 @@ typedef PhysPt EAPoint;
 #define LoadD(reg) reg
 #define SaveD(reg,val)	reg=val
 
-
+#include "lock.h"
+static INLINE uint8_t LockPrefixRead(PhysPt address) {
+	return mem_readb_inline(address);
+}
 
 #include "core_full/loadwrite.h"
 #include "core_full/support.h"
@@ -56,37 +65,88 @@ typedef PhysPt EAPoint;
 
 #define EXCEPTION(blah)										\
 	{														\
-		Bit8u new_num=blah;									\
+		uint8_t new_num=blah;									\
 		CPU_Exception(new_num,0);							\
 		continue;											\
 	}
 
+Bits CPU_Core_Normal_Trap_Run(void);
+
 Bits CPU_Core_Full_Run(void) {
-	FullData inst;	
+	static bool tf_warn=false;
+	FullData inst;
+
+	if (CPU_Cycles <= 0)
+		return CBRET_NONE;
+
 	while (CPU_Cycles-->0) {
-#if C_DEBUG
 		cycle_count++;
+
+		/* this core isn't written to emulate the Trap Flag. at least
+		 * let the user know. some demos (Second Reality, Future Crew)
+		 * use the Trap Flag to self-decrypt on execute, which is why
+		 * they normally crash when run under core=full */
+		if (GETFLAG(TF)) {
+			if (!tf_warn) {
+				tf_warn = true;
+				LOG(LOG_CPU,LOG_WARN)("Trap Flag single-stepping not supported by full core. Using normal core for TF emulation.");
+			}
+
+			return CPU_Core_Normal_Trap_Run();
+		}
+		else {
+			tf_warn = false;
+		}
+
+#if C_DEBUG		
 #if C_HEAVY_DEBUG
 		if (DEBUG_HeavyIsBreakpoint()) {
 			FillFlags();
-			return debugCallback;
-		};
+			return (Bits)debugCallback;
+		}
 #endif
 #endif
+
 		LoadIP();
-		inst.entry=cpu.code.big*0x200;
+		inst.entry=cpu.code.big*(Bitu)0x200u;
 		inst.prefix=cpu.code.big;
 restartopcode:
-		inst.entry=(inst.entry & 0xffffff00) | Fetchb();
+		inst.entry=(inst.entry & 0xffffff00u) | Fetchb();
 		inst.code=OpCodeTable[inst.entry];
-		#include "core_full/load.h"
-		#include "core_full/op.h"
-		#include "core_full/save.h"
+        Bitu old_flags = reg_flags;
+		uint32_t old_esp = reg_esp; // always restore stack pointer on page fault
+		try {
+			#include "core_full/load.h"
+			#include "core_full/op.h"
+			#include "core_full/save.h"
+		}
+		catch (const GuestPageFaultException &pf) {
+			(void)pf;
+			reg_flags = old_flags; /* core_full/op.h may have modified flags */
+			reg_esp = old_esp;
+			throw;
+		}
 nextopcode:;
 		SaveIP();
 		continue;
 illegalopcode:
-		LOG(LOG_CPU,LOG_NORMAL)("Illegal opcode");
+#if C_DEBUG	
+		{
+			bool ignore=false;
+			Bitu len=(GetIP()-reg_eip);
+			LoadIP();
+			if (len>16) len=16;
+			char tempcode[16*2+1];char * writecode=tempcode;
+			if (ignore_opcode_63 && mem_readb(inst.cseip) == 0x63)
+				ignore = true;
+			for (;len>0;len--) {
+				sprintf(writecode,"%02X",mem_readb(inst.cseip++));
+				writecode+=2;
+			}
+			if (!ignore)
+				LOG(LOG_CPU,LOG_NORMAL)("Illegal/Unhandled opcode %s",tempcode);
+		}
+#endif
 		CPU_Exception(0x6,0);
 	}
 	FillFlags();

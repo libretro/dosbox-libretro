@@ -1,5 +1,5 @@
 /*
- *  Copyright (C) 2002-2011  The DOSBox Team
+ *  Copyright (C) 2002-2021  The DOSBox Team
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -11,9 +11,9 @@
  *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  *  GNU General Public License for more details.
  *
- *  You should have received a copy of the GNU General Public License
- *  along with this program; if not, write to the Free Software
- *  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
+ *  You should have received a copy of the GNU General Public License along
+ *  with this program; if not, write to the Free Software Foundation, Inc.,
+ *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
 
@@ -22,7 +22,7 @@
 
 #include "dosbox.h"
 #include "cross.h"
-
+#include "logging.h"
 #include "vga.h"
 #include "pic.h"
 #include "paging.h"
@@ -38,61 +38,73 @@ static voodoo_draw vdraw;
 Voodoo_PageHandler * voodoo_pagehandler;
 
 
-Bitu Voodoo_PageHandler::readb(PhysPt addr) {
+uint8_t Voodoo_PageHandler::readb(PhysPt addr) {
+    (void)addr;//UNUSED
 //	LOG_MSG("voodoo readb at %x",addr);
-	return (Bitu)-1;
+	return (uint8_t)-1;
 }
-void Voodoo_PageHandler::writeb(PhysPt addr,Bitu val) {
+void Voodoo_PageHandler::writeb(PhysPt addr,uint8_t val) {
+    (void)addr;//UNUSED
+    (void)val;//UNUSED
 //	LOG_MSG("voodoo writeb at %x",addr);
 }
 
-Bitu Voodoo_PageHandler::readw(PhysPt addr) {
+uint16_t Voodoo_PageHandler::readw(PhysPt addr) {
 	addr = PAGING_GetPhysicalAddress(addr);
-	if (addr&1) E_Exit("voodoo readw unaligned");
-	Bitu retval=voodoo_r((addr>>2)&0x3FFFFF);
+    if (addr&1) {
+        LOG_MSG("voodoo readw unaligned");
+        return (uint16_t)-1;
+    }
+
+	uint32_t retval = voodoo_r((addr>>2)&0x3FFFFF);
 	if (addr&3)
 		retval >>= 16;
 	else
 		retval &= 0xffff;
-	return retval;
+
+	return (uint16_t)retval;
 }
 
-void Voodoo_PageHandler::writew(PhysPt addr,Bitu val) {
+void Voodoo_PageHandler::writew(PhysPt addr,uint16_t val) {
 	addr = PAGING_GetPhysicalAddress(addr);
-	if (addr&1) E_Exit("voodoo writew unaligned");
-	if (addr&3)
-		voodoo_w((addr>>2)&0x3FFFFF,val<<16,0xffff0000);
+	if (addr&1u) {
+        LOG_MSG("voodoo writew unaligned");
+        return;
+    }
+
+	if (addr&3u)
+		voodoo_w((addr>>2u)&0x3FFFFFu,(UINT32)(val<<16u),0xffff0000u);
 	else
-		voodoo_w((addr>>2)&0x3FFFFF,val,0x0000ffff);
+		voodoo_w((addr>>2u)&0x3FFFFFu,val,0x0000ffffu);
 }
 
-Bitu Voodoo_PageHandler::readd(PhysPt addr) {
+uint32_t Voodoo_PageHandler::readd(PhysPt addr) {
 	addr = PAGING_GetPhysicalAddress(addr);
 	if (!(addr&3)) {
 		return voodoo_r((addr>>2)&0x3FFFFF);
 	} else {
 		if (!(addr&1)) {
-			Bitu low = voodoo_r((addr>>2)&0x3FFFFF);
-			Bitu high = voodoo_r(((addr>>2)+1)&0x3FFFFF);
+			uint32_t low = voodoo_r((addr>>2)&0x3FFFFF);
+			uint32_t high = voodoo_r(((addr>>2)+1)&0x3FFFFF);
 			return (low>>16) | (high<<16);
 		} else {
-			E_Exit("voodoo readd unaligned");
+			LOG_MSG("voodoo readd unaligned");
 		}
 	}
 	return 0xffffffff;
 }
 
-void Voodoo_PageHandler::writed(PhysPt addr,Bitu val) {
+void Voodoo_PageHandler::writed(PhysPt addr,uint32_t val) {
 	addr = PAGING_GetPhysicalAddress(addr);
 	if (!(addr&3)) {
 		voodoo_w((addr>>2)&0x3FFFFF,val,0xffffffff);
 	} else {
 		if (!(addr&1)) {
 			voodoo_w((addr>>2)&0x3FFFFF,val<<16,0xffff0000);
-			voodoo_w(((addr>>2)+1)&0x3FFFFF,val,0x0000ffff);
+			voodoo_w(((addr>>2)+1)&0x3FFFFF,val>>16,0x0000ffff);
 		} else {
-			Bit32u val1 = voodoo_r((addr>>2)&0x3FFFFF);
-			Bit32u val2 = voodoo_r(((addr>>2)+1)&0x3FFFFF);
+			uint32_t val1 = voodoo_r((addr>>2)&0x3FFFFF);
+			uint32_t val2 = voodoo_r(((addr>>2)+1)&0x3FFFFF);
 			if ((addr&3)==1) {
 				val1 = (val1&0xffffff) | ((val&0xff)<<24);
 				val2 = (val2&0xff000000) | (val>>8);
@@ -127,9 +139,9 @@ static void Voodoo_VerticalTimer(Bitu /*val*/) {
 		r.max_y = (int)v->fbi.height;
 
 		// draw all lines at once
-		Bit16u *viewbuf = (Bit16u *)(v->fbi.ram + v->fbi.rgboffs[v->fbi.frontbuf]);
+		uint16_t *viewbuf = (uint16_t *)(v->fbi.ram + v->fbi.rgboffs[v->fbi.frontbuf]);
 		for(Bitu i = 0; i < v->fbi.height; i++) {
-			RENDER_DrawLine((Bit8u*) viewbuf);
+			RENDER_DrawLine((uint8_t*) viewbuf);
 			viewbuf += v->fbi.rowpixels;
 		}
 		RENDER_EndUpdate(false);
@@ -213,7 +225,7 @@ static void Voodoo_UpdateScreen(void) {
 		if (v->ogl) {
 			v->ogl_dimchange = false;
 		} else {
-			RENDER_SetSize(v->fbi.width, v->fbi.height, 16, 1000.0f / vdraw.vfreq, 4.0/3.0, false, false);
+			RENDER_SetSize(v->fbi.width, v->fbi.height, 16, 1000.0f / vdraw.vfreq, 4.0/3.0);
 		}
 
 		Voodoo_VerticalTimer(0);
@@ -250,7 +262,6 @@ void Voodoo_Output_Enable(bool enabled) {
 	}
 }
 
-
 void Voodoo_Initialize(Bits emulation_type, Bits card_type, bool max_voodoomem) {
 	if ((emulation_type <= 0) || (emulation_type > 2)) return;
 
@@ -271,11 +282,11 @@ void Voodoo_Initialize(Bits emulation_type, Bits card_type, bool max_voodoomem) 
 			break;
 	}
 
-	voodoo_pagehandler = new Voodoo_PageHandler(0);
+	voodoo_pagehandler = new Voodoo_PageHandler(nullptr);
 
 	v = new voodoo_state;
 	v->ogl = false;
-	if (emulation_type == 2) v->ogl = true;
+    if (emulation_type == 2) v->ogl = true;
 
 	vdraw.vfreq = 1000.0f/60.0f;
 
@@ -296,14 +307,14 @@ void Voodoo_Shut_Down() {
 }
 
 void Voodoo_PCI_InitEnable(Bitu val) {
-	v->pci.init_enable = val;
+	v->pci.init_enable = (UINT32)val;
 }
 
 void Voodoo_PCI_Enable(bool enable) {
 	v->clock_enabled = enable;
-	//CPU_Core_Dyn_X86_SaveDHFPUState();
+	CPU_Core_Dyn_X86_SaveDHFPUState();
 	Voodoo_UpdateScreenStart();
-	//CPU_Core_Dyn_X86_RestoreDHFPUState();
+	CPU_Core_Dyn_X86_RestoreDHFPUState();
 }
 
 PageHandler* Voodoo_GetPageHandler() {

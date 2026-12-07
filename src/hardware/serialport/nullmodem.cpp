@@ -19,18 +19,22 @@
 
 #include "dosbox.h"
 
+
 #if C_MODEM
 
 #include "control.h"
+#include "logging.h"
 #include "serialport.h"
 #include "nullmodem.h"
+
+extern int socknum;
 
 CNullModem::CNullModem(Bitu id, CommandLine* cmd):CSerial (id, cmd) {
 	Bitu temptcpport=23;
 	memset(&telClient, 0, sizeof(telClient));
 	InstallationSuccessful = false;
-	serversocket = 0;
-	clientsocket = 0;
+	serversocket = nullptr;
+	clientsocket = nullptr;
 	serverport = 0;
 	clientport = 0;
 
@@ -44,10 +48,24 @@ CNullModem::CNullModem(Bitu id, CommandLine* cmd):CSerial (id, cmd) {
 	tx_block=false;
 	receiveblock=false;
 	transparent=false;
+    nonlocal=false;
 	telnet=false;
 	
 	Bitu bool_temp=0;
 
+	// sock: transport selection - 0 TCP (default), 1 ENet, 2 local named
+	// pipe / AF_UNIX socket (endpoint is a path, not host:port; see pipe:).
+	if (getBituSubstring("sock:", &bool_temp, cmd)) {
+		if (bool_temp < (Bitu)SOCKET_TYPE_COUNT)
+			socketType = (SocketTypesE)bool_temp;
+	}
+	// pipe: path for sock:2 in server mode (client mode takes the path from
+	// server:<path> instead, reusing the hostname field).
+	{
+		std::string tmp;
+		if (cmd->FindStringBegin("pipe:", tmp, false))
+			pipepath = tmp;
+	}
 	// usedtr: The nullmodem will
 	// 1) when it is client connect to the server not immediately but
 	//    as soon as a modem-aware application is started (DTR is switched on).
@@ -63,6 +81,13 @@ CNullModem::CNullModem(Bitu id, CommandLine* cmd):CSerial (id, cmd) {
 	if (getBituSubstring("transparent:", &bool_temp, cmd)) {
 		if (bool_temp==1) transparent=true;
 		else transparent=false;
+	}
+    // nonlocal: enable connections not originating from localhost.
+    //           otherwise, connections not coming from localhost are rejected for security reasons.
+    if (getBituSubstring("nonlocal:", &bool_temp, cmd)) {
+        if (bool_temp==1) {
+            nonlocal=true;
+        }
 	}
 	// telnet: interpret telnet commands.
 	if (getBituSubstring("telnet:", &bool_temp, cmd)) {
@@ -96,25 +121,23 @@ CNullModem::CNullModem(Bitu id, CommandLine* cmd):CSerial (id, cmd) {
 #ifdef NATIVESOCKETS
 		if (Netwrapper_GetCapabilities()&NETWRAPPER_TCP_NATIVESOCKET) {
 			if (bool_temp==1) {
-				int sock;
-				if (control->cmdline->FindInt("-socket",sock,true)) {
+				if (socknum>-1) {
 					dtrrespect=false;
 					transparent=true;
-					LOG_MSG("Inheritance socket handle: %d",sock);
-					if (!ClientConnect(new TCPClientSocket(sock)))
+					LOG_MSG("Inheritance socket handle: %d",socknum);
+					if (!ClientConnect(new TCPClientSocket(socknum)))
 						return;
 				} else {
-					LOG_MSG("Serial%d: -socket parameter missing.",COMNUMBER);
+					LOG_MSG("Serial%d: -socket parameter missing.",(int)COMNUMBER);
 					return;
 				}
 			}
 		} else {
-			LOG_MSG("Serial%d: socket inheritance not supported on this platform.",
-				COMNUMBER);
+			LOG_MSG("Serial%d: socket inheritance not supported on this platform.",(int)COMNUMBER);
 			return;
 		}
 #else
-		LOG_MSG("Serial%d: socket inheritance not available.", COMNUMBER);
+		LOG_MSG("Serial%d: socket inheritance not available.",(int)COMNUMBER);
 #endif
 	} else {
 		// normal server/client
@@ -128,17 +151,16 @@ CNullModem::CNullModem(Bitu id, CommandLine* cmd):CSerial (id, cmd) {
 				hostnamebuffer[sizeof(hostnamebuffer)-1]=0;
 			}
 			memcpy(hostnamebuffer,hostnamechar,hostlen);
-			clientport=(Bit16u)temptcpport;
+			clientport=(uint16_t)temptcpport;
 			if (dtrrespect) {
 				// we connect as soon as DTR is switched on
 				setEvent(SERIAL_NULLMODEM_DTR_EVENT, 50);
-				LOG_MSG("Serial%d: Waiting for DTR...",COMNUMBER);
-			} else if (!ClientConnect(
-				new TCPClientSocket((char*)hostnamebuffer,(Bit16u)clientport)))
+				LOG_MSG("Serial%d: Waiting for DTR...",(int)COMNUMBER);
+			} else if (!ClientConnect(NETClientSocket::NETClientFactory(socketType, (char *)hostnamebuffer, clientport)))
 				return;
 		} else {
 			// we are a server
-			serverport = (Bit16u)temptcpport;
+			serverport = (uint16_t)temptcpport;
 			if (!ServerListen()) return;
 		}
 	}
@@ -148,20 +170,20 @@ CNullModem::CNullModem(Bitu id, CommandLine* cmd):CSerial (id, cmd) {
 	setCTS(dtrrespect||transparent);
 	setDSR(dtrrespect||transparent);
 	setRI(false);
-	setCD(clientsocket != 0); // CD on if connection established
+	setCD(!!clientsocket); // CD on if connection established
 }
 
 CNullModem::~CNullModem() {
 	if (serversocket) delete serversocket;
 	if (clientsocket) delete clientsocket;
 	// remove events
-	for(Bit16u i = SERIAL_BASE_EVENT_COUNT+1;
+	for(uint16_t i = SERIAL_BASE_EVENT_COUNT+1;
 			i <= SERIAL_NULLMODEM_EVENT_COUNT; i++) {
 		removeEvent(i);
 	}
 }
 
-void CNullModem::WriteChar(Bit8u data) {
+void CNullModem::WriteChar(uint8_t data) {
 	if (clientsocket)clientsocket->SendByteBuffered(data);
 	if (!tx_block) {
 		//LOG_MSG("setevreduct");
@@ -170,12 +192,20 @@ void CNullModem::WriteChar(Bit8u data) {
 	}
 }
 
-Bits CNullModem::readChar() {
-	Bits rxchar = clientsocket->GetcharNonBlock();
-	if (telnet && rxchar>=0) return TelnetEmulation((Bit8u)rxchar);
+Bits CNullModem::readChar(uint8_t &val) {
+	SocketState state = clientsocket->GetcharNonBlock(val);
+	if (state == SocketState::Closed)
+		return -2;
+	if (state != SocketState::Good)
+		return -1;
+	Bits rxchar = val;
+	if (telnet && rxchar>=0) return TelnetEmulation((uint8_t)rxchar);
 	else if (rxchar==0xff && !transparent) {// escape char
 		// get the next char
-		Bits rxchar = clientsocket->GetcharNonBlock();
+		state = clientsocket->GetcharNonBlock(val);
+		if (state != SocketState::Good) // 0xff 0xff -> 0xff was meant
+			return -1;
+		Bits rxchar = val;
 		if (rxchar==0xff) return rxchar; // 0xff 0xff -> 0xff was meant
 		rxchar&0x1? setCTS(true) : setCTS(false);
 		rxchar&0x2? setDSR(true) : setDSR(false);
@@ -184,14 +214,14 @@ Bits CNullModem::readChar() {
 	} else return rxchar;
 }
 
-bool CNullModem::ClientConnect(TCPClientSocket* newsocket) {
-	Bit8u peernamebuf[16];
+bool CNullModem::ClientConnect(NETClientSocket *newsocket) {
+	char peernamebuf[INET_ADDRSTRLEN];
 	clientsocket = newsocket;
  
 	if (!clientsocket->isopen) {
-		LOG_MSG("Serial%d: Connection failed.",COMNUMBER);
+		LOG_MSG("Serial%d: Connection failed.",(int)COMNUMBER);
 		delete clientsocket;
-		clientsocket=0;
+		clientsocket = nullptr;
 		setCD(false);
 		return false;
 	}
@@ -200,7 +230,7 @@ bool CNullModem::ClientConnect(TCPClientSocket* newsocket) {
 	// transmit the line status
 	if (!transparent) setRTSDTR(getRTS(), getDTR());
 	rx_state=N_RX_IDLE;
-	LOG_MSG("Serial%d: Connected to %s",COMNUMBER,peernamebuf);
+	LOG_MSG("Serial%d: Connected to %s",(int)COMNUMBER,peernamebuf);
 	setEvent(SERIAL_POLLING_EVENT, 1);
 	setCD(true);
 	return true;
@@ -208,10 +238,16 @@ bool CNullModem::ClientConnect(TCPClientSocket* newsocket) {
 
 bool CNullModem::ServerListen() {
 	// Start the server listen port.
-	serversocket = new TCPServerSocket(serverport);
-	if (!serversocket->isopen) return false;
-	LOG_MSG("Serial%d: Nullmodem server waiting for connection on port %d...",
-		COMNUMBER,serverport);
+	const char *bindTarget = (socketType == SOCKET_TYPE_NAMEDPIPE && !pipepath.empty())
+		? pipepath.c_str() : nullptr;
+	serversocket = NETServerSocket::NETServerFactory(socketType, serverport, bindTarget);
+	if (!serversocket || !serversocket->isopen) return false;
+	if (socketType == SOCKET_TYPE_NAMEDPIPE)
+		LOG_MSG("Serial%d: Nullmodem server waiting for a connection on named pipe %s...",
+			(int)COMNUMBER, pipepath.c_str());
+	else
+		LOG_MSG("Serial%d: Nullmodem server waiting for connection on %s port %d...",
+			(int)COMNUMBER, socketType == SOCKET_TYPE_ENET ? "ENet" : "TCP", serverport);
 	setEvent(SERIAL_SERVER_POLLING_EVENT, 50);
 	setCD(false);
 	return true;
@@ -222,19 +258,29 @@ bool CNullModem::ServerConnect() {
 	clientsocket=serversocket->Accept();
 	if (!clientsocket) return false;
 	
-	Bit8u peeripbuf[16];
+	char peeripbuf[INET_ADDRSTRLEN];
 	clientsocket->GetRemoteAddressString(peeripbuf);
-	LOG_MSG("Serial%d: A client (%s) has connected.",COMNUMBER,peeripbuf);
+	LOG_MSG("Serial%d: A client (%s) has connected.",(int)COMNUMBER,peeripbuf);
 #if SERIAL_DEBUG
 	log_ser(dbg_aux,"Nullmodem: A client (%s) has connected.", peeripbuf);
 #endif
+
+    /* FIXME: It would be nice if the SDL net library had a bind() call to bind only to a specific interface.
+     *        Or maybe it does... what am I missing? */
+    if (!nonlocal && strcmp((char*)peeripbuf,"127.0.0.1") != 0) {
+        LOG_MSG("Serial%d: Non-localhost client (%s) dropped by nonlocal:0 policy. To accept connections from network, set nonlocal:1",(int)COMNUMBER,peeripbuf);
+        delete clientsocket;
+        clientsocket = NULL;
+        return false;
+    }
+
 	clientsocket->SetSendBufferSize(256);
 	rx_state=N_RX_IDLE;
 	setEvent(SERIAL_POLLING_EVENT, 1);
 	
 	// we don't accept further connections
 	delete serversocket;
-	serversocket=0;
+	serversocket = nullptr;
 
 	// transmit the line status
 	setRTSDTR(getRTS(), getDTR());
@@ -246,16 +292,18 @@ void CNullModem::Disconnect() {
 	removeEvent(SERIAL_POLLING_EVENT);
 	removeEvent(SERIAL_RX_EVENT);
 	// it was disconnected; free the socket and restart the server socket
-	LOG_MSG("Serial%d: Disconnected.",COMNUMBER);
+	LOG_MSG("Serial%d: Disconnected.",(int)COMNUMBER);
 	delete clientsocket;
-	clientsocket=0;
+	clientsocket = nullptr;
 	setDSR(false);
 	setCTS(false);
 	setCD(false);
 	
 	if (serverport) {
-		serversocket = new TCPServerSocket(serverport);
-		if (serversocket->isopen) 
+		const char *bindTarget = (socketType == SOCKET_TYPE_NAMEDPIPE && !pipepath.empty())
+			? pipepath.c_str() : nullptr;
+		serversocket = NETServerSocket::NETServerFactory(socketType,serverport,bindTarget);
+		if (serversocket->isopen)
 			setEvent(SERIAL_SERVER_POLLING_EVENT, 50);
 		else delete serversocket;
 	} else if (dtrrespect) {
@@ -264,7 +312,7 @@ void CNullModem::Disconnect() {
 	}
 }
 
-void CNullModem::handleUpperEvent(Bit16u type) {
+void CNullModem::handleUpperEvent(uint16_t type) {
 	
 	switch(type) {
 		case SERIAL_POLLING_EVENT: {
@@ -371,7 +419,7 @@ void CNullModem::handleUpperEvent(Bit16u type) {
 			break;
 		}
 		case SERIAL_TX_EVENT: {
-			// Maybe echo cirquit works a bit better this way
+			// Maybe echo circuit works a bit better this way
 			if (rx_state==N_RX_IDLE && CanReceiveByte() && clientsocket) {
 				if (doReceive()) {
 					// a byte was received
@@ -406,8 +454,7 @@ void CNullModem::handleUpperEvent(Bit16u type) {
 		case SERIAL_NULLMODEM_DTR_EVENT: {
 			if ((!DTR_delta) && getDTR()) {
 				// DTR went positive. Try to connect.
-				if (ClientConnect(new TCPClientSocket((char*)hostnamebuffer,
-								(Bit16u)clientport)))
+				if (ClientConnect(NETClientSocket::NETClientFactory(socketType, (char *)hostnamebuffer, clientport)))
 					break; // no more DTR wait event when connected
 			}
 			DTR_delta = getDTR();
@@ -421,7 +468,7 @@ void CNullModem::handleUpperEvent(Bit16u type) {
 /* updatePortConfig is called when emulated app changes the serial port     **/
 /* parameters baudrate, stopbits, number of databits, parity.               **/
 /*****************************************************************************/
-void CNullModem::updatePortConfig (Bit16u /*divider*/, Bit8u /*lcr*/) {
+void CNullModem::updatePortConfig(double /*baudrate*/, uint8_t /*lcr*/) {
 	
 }
 
@@ -430,9 +477,10 @@ void CNullModem::updateMSR () {
 }
 
 bool CNullModem::doReceive () {
-		Bits rxchar = readChar();
+		uint8_t val;
+		Bits rxchar = readChar(val);
 		if (rxchar>=0) {
-			receiveByteEx((Bit8u)rxchar,0);
+			receiveByteEx((uint8_t)rxchar,0);
 			return true;
 		}
 		else if (rxchar==-2) {
@@ -441,7 +489,7 @@ bool CNullModem::doReceive () {
 		return false;
 }
  
-void CNullModem::transmitByte (Bit8u val, bool first) {
+void CNullModem::transmitByte (uint8_t val, bool first) {
  	// transmit it later in THR_Event
 	if (first) setEvent(SERIAL_THR_EVENT, bytetime/8);
 	else setEvent(SERIAL_TX_EVENT, bytetime);
@@ -452,12 +500,12 @@ void CNullModem::transmitByte (Bit8u val, bool first) {
 	WriteChar(val);
 }
 
-Bits CNullModem::TelnetEmulation(Bit8u data) {
-	Bit8u response[3];
+Bits CNullModem::TelnetEmulation(uint8_t data) {
+	uint8_t response[3];
 	if (telClient.inIAC) {
 		if (telClient.recCommand) {
 			if ((data != 0) && (data != 1) && (data != 3)) {
-				LOG_MSG("Serial%d: Unrecognized telnet option %d",COMNUMBER, data);
+				LOG_MSG("Serial%d: Unrecognized telnet option %d",(int)COMNUMBER, data);
 				if (telClient.command>250) {
 					/* Reject anything we don't recognize */
 					response[0]=0xff;
@@ -570,7 +618,7 @@ void CNullModem::setBreak (bool /*value*/) {
 /*****************************************************************************/
 void CNullModem::setRTSDTR(bool xrts, bool xdtr) {
 	if (!transparent) {
-		Bit8u control[2];
+		uint8_t control[2];
 		control[0]=0xff;
 		control[1]=0x0;
 		if (xrts) control[1]|=1;

@@ -141,7 +141,7 @@ static const uint8_t envelope[8][64] = {
 saa1099_device::saa1099_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock)
 	: device_t(mconfig, SAA1099, tag, owner, clock)
 	, device_sound_interface(mconfig, *this)
-	, m_stream(0)
+	, m_stream(nullptr)
 #if 0
 	, m_noise_params{ 0, 0 }
 	, m_env_enable{ 0, 0 }
@@ -179,7 +179,7 @@ void saa1099_device::device_start()
 	m_sample_rate = static_cast<double>(sample_rate);
 
 	/* for each chip allocate one stream */
-	m_stream = stream_alloc(0, 2, m_sample_rate);
+	m_stream = stream_alloc(0, 2, (int)m_sample_rate);
 
 	save_item(NAME(m_noise_params));
 	save_item(NAME(m_env_enable));
@@ -220,6 +220,8 @@ void saa1099_device::device_start()
 
 void saa1099_device::sound_stream_update(sound_stream &stream, stream_sample_t **inputs, stream_sample_t **outputs, int samples)
 {
+    (void)stream;
+    (void)inputs;
 	int j, ch;
 	/* if the channels are disabled we're done */
 	if (!m_all_ch_enable)
@@ -361,6 +363,8 @@ void saa1099_device::envelope_w(int ch)
 
 WRITE8_MEMBER( saa1099_device::control_w )
 {
+    (void)offset;
+    (void)space;
 	if ((data & 0xff) > 0x1c)
 	{
 		/* Error! */
@@ -381,6 +385,8 @@ WRITE8_MEMBER( saa1099_device::control_w )
 
 WRITE8_MEMBER( saa1099_device::data_w )
 {
+    (void)offset;
+    (void)space;
 	int reg = m_selected_reg;
 	int ch;
 
@@ -469,4 +475,47 @@ WRITE8_MEMBER(saa1099_device::write)
 		control_w(space, 0, data);
 	else
 		data_w(space, 0, data);
+}
+
+void saa1099_device::SaveState( std::ostream& stream )
+{
+	// - pure data
+	device_t::SaveState(stream);
+ 
+	WRITE_POD( &m_noise_params, m_noise_params );
+	WRITE_POD( &m_env_enable, m_env_enable );
+	WRITE_POD( &m_env_reverse_right, m_env_reverse_right );
+	WRITE_POD( &m_env_mode, m_env_mode );
+	WRITE_POD( &m_env_bits, m_env_bits );
+	WRITE_POD( &m_env_clock, m_env_clock );
+	WRITE_POD( &m_env_step, m_env_step );
+	WRITE_POD( &m_all_ch_enable, m_all_ch_enable );
+	WRITE_POD( &m_sync_state, m_sync_state );
+	WRITE_POD( &m_selected_reg, m_selected_reg );
+	WRITE_POD( &m_channels, m_channels );
+	WRITE_POD( &m_noise, m_noise );
+	WRITE_POD( &m_sample_rate, m_sample_rate );
+	WRITE_POD( &m_master_clock, m_master_clock );
+}
+
+
+void saa1099_device::LoadState( std::istream& stream )
+{
+	// - pure data
+	device_t::LoadState(stream);
+
+	READ_POD( &m_noise_params, m_noise_params );
+	READ_POD( &m_env_enable, m_env_enable );
+	READ_POD( &m_env_reverse_right, m_env_reverse_right );
+	READ_POD( &m_env_mode, m_env_mode );
+	READ_POD( &m_env_bits, m_env_bits );
+	READ_POD( &m_env_clock, m_env_clock );
+	READ_POD( &m_env_step, m_env_step );
+	READ_POD( &m_all_ch_enable, m_all_ch_enable );
+	READ_POD( &m_sync_state, m_sync_state );
+	READ_POD( &m_selected_reg, m_selected_reg );
+	READ_POD( &m_channels, m_channels );
+	READ_POD( &m_noise, m_noise );
+	READ_POD( &m_sample_rate, m_sample_rate );
+	READ_POD( &m_master_clock, m_master_clock );
 }

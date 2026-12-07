@@ -67,7 +67,7 @@ bool CDROM_Interface_Ioctl::ReadSectors(PhysPt buffer, bool raw, unsigned long s
     }
 
     Bitu buflen = raw ? num * CD_FRAMESIZE_RAW : num * CD_FRAMESIZE;
-    Bit8u* buf = new Bit8u[buflen];
+    uint8_t* buf = new uint8_t[buflen];
     int ret = NO_ERROR;
 
     if (raw) {
@@ -130,7 +130,7 @@ bool CDROM_Interface_Ioctl::ReadSectors(PhysPt buffer, bool raw, unsigned long s
     return (ret == NO_ERROR);
 }
 
-bool CDROM_Interface_Ioctl::SetDevice(char* path, int forceCD) {
+bool CDROM_Interface_Ioctl::SetDevice(const char* path, int forceCD) {
     bool success = CDROM_Interface_SDL::SetDevice(path, forceCD);
 
     if (success) {
@@ -148,5 +148,10 @@ bool CDROM_Interface_Ioctl::SetDevice(char* path, int forceCD) {
 
     return success;
 }
+
+bool CDROM_Interface_Ioctl::ReadSectorsHost(void *buffer, bool raw, unsigned long sector, unsigned long num)
+{
+	return false;/*TODO*/
+};
 
 #endif

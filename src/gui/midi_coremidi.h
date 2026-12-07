@@ -30,14 +30,21 @@ public:
 	bool Open(const char * conf) {	
 		// Get the MIDIEndPoint
 		m_endpoint = 0;
-		OSStatus result;
+//		OSStatus result;
 		Bitu numDests = MIDIGetNumberOfDestinations();
 		Bitu destId = numDests;
+		if (numDests == 0) {
+			/* Mac OS X Big Sur returns zero, nothing we can do */
+			LOG_MSG("coremidi: No MIDI destinations available");
+			return false;
+		}
+		LOG_MSG("coremidi: %u MIDI destinations available",(unsigned int)numDests); // FIXME: Why isn't LOG(..,..)(...) available here?
 		if(conf && *conf) {
 			std::string strconf(conf);
 			std::istringstream configmidi(strconf);
 			configmidi >> destId;
-			if (configmidi.fail() && numDests) {
+            configmidi >> std::ws;
+			if (configmidi.fail() || !configmidi.eof() || destId >= numDests) {
 				lowcase(strconf);
 				for(Bitu i = 0; i<numDests; i++) {
 					MIDIEndpointRef dummy = MIDIGetDestination(i);
@@ -58,6 +65,7 @@ public:
 			}
 		}
 		if (destId >= numDests) destId = 0;
+
 		if (destId < numDests)
 		{
 			m_endpoint = MIDIGetDestination(destId);
@@ -85,9 +93,6 @@ public:
 	}
 	
 	void Close(void) {
-		if (m_port && m_client)
-			HaltSequence();
-
 		// Dispose the port
 		MIDIPortDispose(m_port);
 
@@ -99,7 +104,7 @@ public:
 //		MIDIEndpointDispose(m_endpoint);
 	}
 	
-	void PlayMsg(Bit8u * msg) {
+	void PlayMsg(uint8_t * msg) {
 		// Acquire a MIDIPacketList
 		Byte packetBuf[128];
 		MIDIPacketList *packetList = (MIDIPacketList *)packetBuf;
@@ -115,10 +120,10 @@ public:
 		MIDISend(m_port,m_endpoint,packetList);
 	}
 	
-	void PlaySysex(Bit8u * sysex, Bitu len) {
+	void PlaySysex(uint8_t * sysex, Bitu len) {
 		// Acquire a MIDIPacketList
 		Byte packetBuf[SYSEX_SIZE*4];
-		Bitu pos=0;
+//		Bitu pos=0;
 		MIDIPacketList *packetList = (MIDIPacketList *)packetBuf;
 		m_pCurPacket = MIDIPacketListInit(packetList);
 		
@@ -128,6 +133,7 @@ public:
 		// Send the MIDIPacketList
 		MIDISend(m_port,m_endpoint,packetList);
 	}
+	
 	void ListAll(Program* base) {
 		Bitu numDests = MIDIGetNumberOfDestinations();
 		for(Bitu i = 0; i < numDests; i++){
@@ -136,7 +142,7 @@ public:
 			CFStringRef midiname = 0;
 			if(MIDIObjectGetStringProperty(dest, kMIDIPropertyDisplayName, &midiname) == noErr) {
 				const char * s = CFStringGetCStringPtr(midiname, kCFStringEncodingMacRoman);
-				if (s) base->WriteOut("%02d\t%s\n",i,s);
+				if (s) base->WriteOut("  %02d - %s\n",i,s);
 			}
 			//This is for EndPoints created by us.
 			//MIDIEndpointDispose(dest);

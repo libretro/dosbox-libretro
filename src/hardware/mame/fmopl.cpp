@@ -394,8 +394,8 @@ struct FM_OPL
 	//attotime TimerBase;         /* Timer base time (==sampling time)*/
 	device_t *device;
 
-	int32_t phase_modulation;    /* phase modulation input (SLOT 2) */
-	int32_t output[1];
+	signed int phase_modulation;    /* phase modulation input (SLOT 2) */
+	signed int output[1];
 #if BUILD_Y8950
 	int32_t output_deltat[4];     /* for Y8950 DELTA-T, chip is mono, that 4 here is just for safety */
 #endif
@@ -508,7 +508,7 @@ struct FM_OPL
 				case EG_SUS:    /* sustain phase */
 
 					/* this is important behaviour:
-					one can change percusive/non-percussive modes on the fly and
+					one can change percussive/non-percussive modes on the fly and
 					the chip will remain in sustain phase - verified on real YM3812 */
 
 					if(op.eg_type)     /* non-percussive mode */
@@ -922,12 +922,13 @@ struct FM_OPL
 
 	void WriteReg(int r, int v);
 	void ResetChip();
-	void postload();
+	//void postload();
 
 
 	/* lock/unlock for common table */
 	static int LockTable(device_t *device)
 	{
+        (void)device;
 		num_lock++;
 		if(num_lock>1) return 0;
 
@@ -1464,17 +1465,17 @@ void FM_OPL::initialize()
 
 	/* Amplitude modulation: 27 output levels (triangle waveform); 1 level takes one of: 192, 256 or 448 samples */
 	/* One entry from LFO_AM_TABLE lasts for 64 samples */
-	lfo_am_inc = (1.0 / 64.0 ) * (1<<LFO_SH) * freqbase;
+	lfo_am_inc = (uint32_t)((1.0 / 64.0 ) * (1<<LFO_SH) * freqbase);
 
 	/* Vibrato: 8 output levels (triangle waveform); 1 level takes 1024 samples */
-	lfo_pm_inc = (1.0 / 1024.0) * (1<<LFO_SH) * freqbase;
+	lfo_pm_inc = (uint32_t)((1.0 / 1024.0) * (1<<LFO_SH) * freqbase);
 
 	/*logerror ("lfo_am_inc = %8x ; lfo_pm_inc = %8x\n", lfo_am_inc, lfo_pm_inc);*/
 
 	/* Noise generator: a step takes 1 sample */
-	noise_f = (1.0 / 1.0) * (1<<FREQ_SH) * freqbase;
+	noise_f = (uint32_t)((1.0 / 1.0) * (1<<FREQ_SH) * freqbase);
 
-	eg_timer_add  = (1<<EG_SH)  * freqbase;
+	eg_timer_add = (uint32_t)((1<<EG_SH) * freqbase);
 	eg_timer_overflow = ( 1 ) * (1<<EG_SH);
 	/*logerror("OPLinit eg_timer_add=%8x eg_timer_overflow=%8x\n", eg_timer_add, eg_timer_overflow);*/
 }
@@ -1697,7 +1698,7 @@ void FM_OPL::WriteReg(int r, int v)
 			}
 		}
 		/* update */
-		if(CH->block_fnum != block_fnum)
+		if(CH->block_fnum != (unsigned int)block_fnum)
 		{
 			uint8_t block  = block_fnum >> 10;
 
@@ -1709,7 +1710,7 @@ void FM_OPL::WriteReg(int r, int v)
 			/* BLK 2,1,0 bits -> bits 3,2,1 of kcode */
 			CH->kcode    = (CH->block_fnum&0x1c00)>>9;
 
-				/* the info below is actually opposite to what is stated in the Manuals (verifed on real YM3812) */
+				/* the info below is actually opposite to what is stated in the Manuals (verified on real YM3812) */
 			/* if notesel == 0 -> lsb of kcode is bit 10 (MSB) of fnum  */
 			/* if notesel == 1 -> lsb of kcode is bit 9 (MSB-1) of fnum */
 			if (mode&0x40)
@@ -1767,11 +1768,11 @@ void FM_OPL::ResetChip()
 
 	/* reset operator parameters */
 //	for(OPL_CH &CH : P_CH)
-	for(int ch = 0; ch < sizeof( P_CH )/ sizeof(P_CH[0]); ch++)
+	for(unsigned int ch = 0; ch < sizeof( P_CH )/ sizeof(P_CH[0]); ch++)
 	{
 		OPL_CH &CH = P_CH[ch];
 //		for(OPL_SLOT &SLOT : CH.SLOT)
-		for(int slot = 0; slot < sizeof( CH.SLOT ) / sizeof( CH.SLOT[0]); slot++)
+		for(unsigned int slot = 0; slot < sizeof( CH.SLOT ) / sizeof( CH.SLOT[0]); slot++)
 		{
 		    
 			OPL_SLOT &SLOT = CH.SLOT[slot];
@@ -1795,10 +1796,10 @@ void FM_OPL::ResetChip()
 #endif
 }
 
-
+#if 0/*not used*/
 void FM_OPL::postload()
 {
-	for(int ch = 0; ch < sizeof( P_CH )/ sizeof(P_CH[0]); ch++)
+	for(unsigned int ch = 0; ch < sizeof( P_CH )/ sizeof(P_CH[0]); ch++)
 	{
 		OPL_CH &CH = P_CH[ch];
 		/* Look up key scale level */
@@ -1806,7 +1807,7 @@ void FM_OPL::postload()
 		CH.ksl_base = static_cast<uint32_t>(ksl_tab[block_fnum >> 6]);
 		CH.fc       = fn_tab[block_fnum & 0x03ff] >> (7 - (block_fnum >> 10));
 
-		for(int slot = 0; slot < sizeof( CH.SLOT ) / sizeof( CH.SLOT[0]); slot++)
+		for(unsigned int slot = 0; slot < sizeof( CH.SLOT ) / sizeof( CH.SLOT[0]); slot++)
 		{
 			OPL_SLOT &SLOT = CH.SLOT[slot];
 			/* Calculate key scale rate */
@@ -1847,6 +1848,7 @@ void FM_OPL::postload()
 	}
 #endif
 }
+#endif /* end not used */
 
 } // anonymous namespace
 
@@ -1962,7 +1964,7 @@ static FM_OPL *OPLCreate(device_t *device, uint32_t clock, uint32_t rate, int ty
 	FM_OPL *OPL;
 	int state_size;
 
-	if (FM_OPL::LockTable(device) == -1) return 0;
+	if (FM_OPL::LockTable(device) == -1) return nullptr;
 
 	/* calculate OPL state size */
 	state_size  = sizeof(FM_OPL);
@@ -1997,7 +1999,7 @@ static FM_OPL *OPLCreate(device_t *device, uint32_t clock, uint32_t rate, int ty
 static void OPLDestroy(FM_OPL *OPL)
 {
 	FM_OPL::UnLockTable();
-	auto_free(OPL->device->machine(), OPL);
+    free(OPL);
 }
 
 /* Optional handlers */
@@ -2098,7 +2100,7 @@ static unsigned char OPLRead(FM_OPL *OPL,int a)
 	return 0xff;
 }
 
-/* CSM Key Controll */
+/* CSM Key Control */
 static inline void CSMKeyControll(OPL_CH *CH)
 {
 	CH->SLOT[SLOT1].KEYON(4);
@@ -2119,7 +2121,7 @@ static int OPLTimerOver(FM_OPL *OPL,int c)
 	else
 	{   /* Timer A */
 		OPL->STATUS_SET(0x40);
-		/* CSM mode key,TL controll */
+		/* CSM mode key,TL control */
 		if( OPL->mode & 0x80 )
 		{   /* CSM mode total level latch and auto key on */
 			int ch;
@@ -2263,6 +2265,160 @@ void ym3812_update_one(void *chip, OPLSAMPLE *buffer, int length)
 		OPL->advance();
 	}
 
+}
+
+// save state support
+void SaveState_Channel(OPL_CH *CH, std::ostream& stream) {
+	int slot, ch;
+
+	for( ch=0 ; ch < 9 ; ch++, CH++ ) {
+		/* channel */
+		WRITE_POD( &CH->block_fnum, CH->block_fnum );
+	    WRITE_POD( &CH->kcode, CH->kcode );
+	    /* slots */
+  		for( slot=0 ; slot < 2 ; slot++ ) {
+        	OPL_SLOT *SLOT = &CH->SLOT[slot];
+
+        	WRITE_POD( &SLOT->ar, SLOT->ar );
+        	WRITE_POD( &SLOT->dr, SLOT->dr );
+        	WRITE_POD( &SLOT->rr, SLOT->rr );
+        	WRITE_POD( &SLOT->KSR, SLOT->KSR );
+       	    WRITE_POD( &SLOT->ksl, SLOT->ksl );
+        	WRITE_POD( &SLOT->mul, SLOT->mul );
+
+        	WRITE_POD( &SLOT->Cnt, SLOT->Cnt );
+        	WRITE_POD( &SLOT->FB, SLOT->FB );
+        	WRITE_POD( &SLOT->op1_out, SLOT->op1_out );
+        	WRITE_POD( &SLOT->CON, SLOT->CON );
+
+        	WRITE_POD( &SLOT->eg_type, SLOT->eg_type );
+            WRITE_POD( &SLOT->state, SLOT->state );
+            WRITE_POD( &SLOT->TL, SLOT->TL );
+            WRITE_POD( &SLOT->volume, SLOT->volume );
+            WRITE_POD( &SLOT->sl, SLOT->sl );
+            WRITE_POD( &SLOT->key, SLOT->key );
+
+            WRITE_POD( &SLOT->AMmask, SLOT->AMmask );
+            WRITE_POD( &SLOT->vib, SLOT->vib );
+
+            WRITE_POD( &SLOT->wavetable, SLOT->wavetable );
+    	}
+	}
+}
+
+void LoadState_Channel(OPL_CH *CH, std::istream& stream) {
+	int slot, ch;
+
+	for( ch=0 ; ch < 9 ; ch++, CH++ ) {
+		/* channel */
+	    READ_POD( &CH->block_fnum, CH->block_fnum );
+	    READ_POD( &CH->kcode, CH->kcode );
+	    /* slots */
+   		for( slot=0 ; slot < 2 ; slot++ ) {
+        	OPL_SLOT *SLOT = &CH->SLOT[slot];
+
+        	READ_POD( &SLOT->ar, SLOT->ar );
+        	READ_POD( &SLOT->dr, SLOT->dr );
+        	READ_POD( &SLOT->rr, SLOT->rr );
+        	READ_POD( &SLOT->KSR, SLOT->KSR );
+        	READ_POD( &SLOT->ksl, SLOT->ksl );
+        	READ_POD( &SLOT->mul, SLOT->mul );
+
+        	READ_POD( &SLOT->Cnt, SLOT->Cnt );
+        	READ_POD( &SLOT->FB, SLOT->FB );
+        	READ_POD( &SLOT->op1_out, SLOT->op1_out );
+        	READ_POD( &SLOT->CON, SLOT->CON );
+
+        	READ_POD( &SLOT->eg_type, SLOT->eg_type );
+            READ_POD( &SLOT->state, SLOT->state );
+            READ_POD( &SLOT->TL, SLOT->TL );
+            READ_POD( &SLOT->volume, SLOT->volume );
+            READ_POD( &SLOT->sl, SLOT->sl );
+            READ_POD( &SLOT->key, SLOT->key );
+
+            READ_POD( &SLOT->AMmask, SLOT->AMmask );
+            READ_POD( &SLOT->vib, SLOT->vib );
+
+            READ_POD( &SLOT->wavetable, SLOT->wavetable );
+    	}
+	}
+}
+
+void FMOPL_SaveState(void *chip, std::ostream& stream ) {
+    FM_OPL *OPL = (FM_OPL *)chip;
+
+    SaveState_Channel(OPL->P_CH, stream);
+
+    WRITE_POD(&OPL->eg_cnt, OPL->eg_cnt);
+    WRITE_POD(&OPL->eg_timer, OPL->eg_timer);
+    WRITE_POD(&OPL->rhythm, OPL->rhythm);
+
+    WRITE_POD(&OPL->lfo_am_depth, OPL->lfo_am_depth);
+    WRITE_POD(&OPL->lfo_pm_depth_range, OPL->lfo_pm_depth_range);
+    WRITE_POD(&OPL->lfo_am_cnt, OPL->lfo_am_cnt);
+    WRITE_POD(&OPL->lfo_pm_cnt, OPL->lfo_pm_cnt);
+
+    WRITE_POD(&OPL->noise_rng, OPL->noise_rng);
+    WRITE_POD(&OPL->noise_p, OPL->noise_p);
+
+   	if( OPL->type & OPL_TYPE_WAVESEL ) {
+    	WRITE_POD(&OPL->wavesel, OPL->wavesel);
+  	}
+
+    WRITE_POD(&OPL->T, OPL->T);
+    WRITE_POD(&OPL->st, OPL->st);
+
+#if BUILD_Y8950
+    //ToDo - Bruenor
+	/*if ( (OPL->type & OPL_TYPE_ADPCM) && (OPL->deltat) ) {
+		// OPL->deltat->savestate(device);
+	}
+
+	if ( OPL->type & OPL_TYPE_IO ) {
+		// device->save_item(NAME(OPL->portDirection));
+		// device->save_item(NAME(OPL->portLatch));
+	}*/
+#endif
+
+    WRITE_POD(&OPL->address, OPL->address);
+    WRITE_POD(&OPL->status, OPL->status);
+    WRITE_POD(&OPL->statusmask, OPL->statusmask);
+    WRITE_POD(&OPL->mode, OPL->mode);
+}
+
+void FMOPL_LoadState(void *chip, std::istream& stream ) {
+    FM_OPL *OPL = (FM_OPL *)chip;
+
+    LoadState_Channel(OPL->P_CH, stream);
+
+    READ_POD(&OPL->eg_cnt, OPL->eg_cnt);
+    READ_POD(&OPL->eg_timer, OPL->eg_timer);
+
+    READ_POD(&OPL->rhythm, OPL->rhythm);
+
+    READ_POD(&OPL->lfo_am_depth, OPL->lfo_am_depth);
+    READ_POD(&OPL->lfo_pm_depth_range, OPL->lfo_pm_depth_range);
+    READ_POD(&OPL->lfo_am_cnt, OPL->lfo_am_cnt);
+    READ_POD(&OPL->lfo_pm_cnt, OPL->lfo_pm_cnt);
+
+    READ_POD(&OPL->noise_rng, OPL->noise_rng);
+    READ_POD(&OPL->noise_p, OPL->noise_p);
+
+   	if( OPL->type & OPL_TYPE_WAVESEL ) {
+    	READ_POD(&OPL->wavesel, OPL->wavesel);
+  	}
+
+    READ_POD(&OPL->T, OPL->T);
+    READ_POD(&OPL->st, OPL->st);
+
+#if BUILD_Y8950
+    //ToDo - Bruenor
+#endif
+
+    READ_POD(&OPL->address, OPL->address);
+    READ_POD(&OPL->status, OPL->status);
+    READ_POD(&OPL->statusmask, OPL->statusmask);
+    READ_POD(&OPL->mode, OPL->mode);
 }
 #endif /* BUILD_YM3812 */
 

@@ -1,5 +1,5 @@
 /*
- *  Copyright (C) 2002-2011  The DOSBox Team
+ *  Copyright (C) 2002-2021  The DOSBox Team
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -11,27 +11,40 @@
  *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  *  GNU General Public License for more details.
  *
- *  You should have received a copy of the GNU General Public License
- *  along with this program; if not, write to the Free Software
- *  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
+ *  You should have received a copy of the GNU General Public License along
+ *  with this program; if not, write to the Free Software Foundation, Inc.,
+ *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
+// Tell Mac OS X to shut up about deprecated OpenGL calls
+#ifndef GL_SILENCE_DEPRECATION
+#define GL_SILENCE_DEPRECATION
+#endif
 
 #include <stdlib.h>
 #include <math.h>
 #include <map>
 
 #include "dosbox.h"
+#include "control.h"
+#include "logging.h"
 #include "video.h"
 
 #include "voodoo_emu.h"
 #include "voodoo_opengl.h"
+#include "sdlmain.h"
 
+bool Voodoo_OGL_Active() {
+	return (v != NULL && v->clock_enabled && v->output_on && v->ogl);
+}
 
 #if C_OPENGL
 
-#include "voodoo_def.h"
+#if defined(_MSC_VER)
+# pragma warning(disable:4244) /* const fmath::local::uint64_t to double possible loss of data */
+#endif
 
+#include "voodoo_def.h"
 
 SDL_Surface* ogl_surface = NULL;
 
@@ -47,24 +60,86 @@ INT32 cached_line_back_length=-1;
 INT32 cached_line_back_pixels=-1;
 UINT32* cached_line_back_data=NULL;
 
+static INT32 adjust_x=0;
+static INT32 adjust_y=0;
 
 static UINT32 last_clear_color=0;
 
 static UINT32 last_width=0;
 static UINT32 last_height=0;
 static INT32 last_orientation=-1;
-
+UINT32 new_width = 0;
+UINT32 new_height = 0;
 
 static UINT32 ogl_texture_index = 1;
+extern int transparency;
+void GFX_DisplayMainMenubar(bool);
 
+ogl_box voodoo_ogl_clip_box(uint32_t left_right, uint32_t low_high, bool y_up, int width, int height,
+                            ogl_box view)
+{
+    const int sx = (int)((left_right >> 16) & 0x3ff);
+    const int ex = (int)(left_right & 0x3ff);
+    const int sy = (int)((low_high >> 16) & 0x3ff);
+    const int ey = (int)(low_high & 0x3ff);
+    const int low  = y_up ? sy : height - ey;
+    const int high = y_up ? ey : height - sy;
+
+    const int x0 = view.x + sx * view.w / width;
+    const int x1 = view.x + ex * view.w / width;
+    const int y0 = view.y + low * view.h / height;
+    const int y1 = view.y + high * view.h / height;
+
+    const ogl_box box = { x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0 };
+    return box;
+}
+
+/**
+ * @brief Turns the scissor test on with the clip rectangle's box, unless the box holds the whole view.
+ * @return Whether the scissor test was turned on.
+ */
+static bool ogl_scissored()
+{
+    const ogl_box view = { adjust_x, adjust_y, (int)new_width, (int)new_height };
+    const ogl_box box  = voodoo_ogl_clip_box(v->reg[clipLeftRight].u, v->reg[clipLowYHighY].u,
+                                             FBZMODE_Y_ORIGIN(v->reg[fbzMode].u) != 0,
+                                             (int)v->fbi.width, (int)v->fbi.height, view);
+
+    const bool whole = box.x <= view.x && box.y <= view.y &&
+                       box.x + box.w >= view.x + view.w && box.y + box.h >= view.y + view.h;
+    if (whole)
+        return false;
+
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(box.x, box.y, box.w, box.h);
+    return true;
+}
 
 /* texture cache buffer */
 UINT32 texrgb[256*256];
 
-
 /* texture address map */
 std::map <const UINT32, ogl_texmap> textures[2];
 
+bool Direct3D_using(void);
+void GFX_PreventFullscreen(bool lockout), GFX_SetResizeable(bool enable), change_output(int output), SetWindowTransparency(int trans);
+#if defined(C_SDL2)
+SDL_Window* GFX_SetSDLWindowMode(uint16_t width, uint16_t height, SCREEN_TYPES screenType);
+#endif
+
+int Voodoo_OGL_GetWidth() {
+	if (v != NULL)
+		return new_width;
+	else
+		return 0;
+}
+
+int Voodoo_OGL_GetHeight() {
+	if (v != NULL)
+		return new_height;
+	else
+		return 0;
+}
 
 static void ogl_get_depth(voodoo_state* VV, INT32 ITERZ, INT64 ITERW, INT32 *depthval, INT32 *out_wfloat)
 {
@@ -83,7 +158,7 @@ static void ogl_get_depth(voodoo_state* VV, INT32 ITERZ, INT64 ITERW, INT32 *dep
 		else
 		{
 			int exp = count_leading_zeros(temp);
-			wfloat = ((exp << 12) | ((~temp >> (19 - exp)) & 0xfff));
+			wfloat = ((exp << 12) | (INT32)(((~temp) >> (unsigned int)(19 - exp)) & 0xfffu));
 			if (wfloat < 0xffff) wfloat++;
 		}
 	}
@@ -95,17 +170,17 @@ static void ogl_get_depth(voodoo_state* VV, INT32 ITERZ, INT64 ITERW, INT32 *dep
 		*depthval = wfloat;
 	else
 	{
-		if ((ITERZ) & 0xf0000000)
+		if ((unsigned int)(ITERZ) & 0xf0000000l)
 			*depthval = 0x0000;
 		else
 		{
-			UINT32 temp = (ITERZ) << 4;
-			if ((temp & 0xffff0000) == 0)
+			UINT32 temp = (UINT32)((ITERZ) << 4);
+			if ((temp & 0xffff0000ul) == 0)
 				*depthval = 0xffff;
 			else
 			{
 				int exp = count_leading_zeros(temp);
-				*depthval = ((exp << 12) | ((~temp >> (19 - exp)) & 0xfff));
+				*depthval = ((exp << 12) | (INT32)(((~temp) >> (unsigned int)(19 - exp)) & 0xfffu));
 				if (*depthval < 0xffff) (*depthval)++;
 			}
 		}
@@ -175,7 +250,7 @@ void ogl_get_fog_blend(voodoo_state* v, INT32 wfloat, INT32 ITERZ, INT64 ITERW, 
 
 void ogl_get_vertex_data(INT32 x, INT32 y, const void *extradata, ogl_vertex_data *vd) {
 	const poly_extra_data *extra = (const poly_extra_data *)extradata;
-	voodoo_state *v=(voodoo_state*)extra->state;
+	v=(voodoo_state*)extra->state;
 	INT32 iterr, iterg, iterb, itera;
 	INT32 iterz;
 	INT64 iterw;
@@ -197,13 +272,11 @@ void ogl_get_vertex_data(INT32 x, INT32 y, const void *extradata, ogl_vertex_dat
 		INT64 s, t;
 		INT32 lod=0;
 
-		UINT32 texmode=v->tmu[i].reg[textureMode].u;
+		UINT32 texmode = (UINT32)(i == 0 ? extra->r_textureMode0 : extra->r_textureMode1);
 		UINT32 TEXMODE = texmode;
 		INT32 LODBASE = (i==0) ? extra->lodbase0 : extra->lodbase1;
 
-		INT64 oow;
-
-		UINT32 ilod = v->tmu[i].lodmin >> 8;
+		UINT32 ilod = (UINT32)(v->tmu[i].lodmin >> 8);
 		if (!((v->tmu[i].lodmask >> ilod) & 1))
 			ilod++;
 
@@ -217,7 +290,7 @@ void ogl_get_vertex_data(INT32 x, INT32 y, const void *extradata, ogl_vertex_dat
 		/* determine the S/T/LOD values for this texture */
 		if (TEXMODE_ENABLE_PERSPECTIVE(texmode))
 		{
-			oow = fast_reciplog((iterw), &lod);
+			INT64 oow = fast_reciplog((iterw), &lod);
 			s = (oow * (iters)) >> 29;
 			t = (oow * (itert)) >> 29;
 			lod += LODBASE;
@@ -242,9 +315,9 @@ void ogl_get_vertex_data(INT32 x, INT32 y, const void *extradata, ogl_vertex_dat
 		if (TEXMODE_CLAMP_NEG_W(texmode) && (iterw) < 0)
 			s = t = 0;
 
-		if (s != 0) vd->m[i].s = (float)((float)s/(float)(smax*(1<<(18+ilod))));
+		if (s != 0) vd->m[i].s = (float)((float)s/(float)(smax*(1u<<(18u+ilod))));
 		else vd->m[i].s = 0.0f;
-		if (t != 0) vd->m[i].t = (float)((float)t/(float)(tmax*(1<<(18+ilod))));
+		if (t != 0) vd->m[i].t = (float)((float)t/(float)(tmax*(1u<<(18u+ilod))));
 		else vd->m[i].t = 0.0f;
 		if (iterw != 0) vd->m[i].w = (float)((float)iterw/(float)(0xffffff));
 		else vd->m[i].w = 0.0f;
@@ -340,10 +413,18 @@ static UINT32 crc_32_tab[] = { /* CRC polynomial 0xedb88320 */
 0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d
 };
 
-UINT32 calculate_palsum(UINT32 tmunum) {
+static bool ogl_palette_format(UINT32 format) {
+	return format == 1 || format == 9 || format == 5 || format == 14;
+}
+
+UINT32 calculate_palsum(UINT32 tmunum, UINT32 texmode) {
+	const UINT32 format = TEXMODE_FORMAT(texmode);
+	const rgb_t *colors = (format & 7) == 1
+		? v->tmu[tmunum].ncc[TEXMODE_NCC_TABLE_SELECT(texmode)].texel
+		: v->tmu[tmunum].palette;
 	UINT32 csum = 0;
 	for (Bitu pct=0; pct<256; pct++) {
-		UINT32 pval = v->tmu[tmunum].palette[pct];
+		UINT32 pval = colors[pct];
 		csum = crc_32_tab[(csum ^ pval) & 0xff] ^ (csum>>8);
 		csum = crc_32_tab[(csum ^ (pval>>8)) & 0xff] ^ (csum>>8);
 		csum = crc_32_tab[(csum ^ (pval>>16)) & 0xff] ^ (csum>>8);
@@ -352,43 +433,96 @@ UINT32 calculate_palsum(UINT32 tmunum) {
 	return csum;
 }
 
+static void ogl_destroy_cached_texture(ogl_texmap &texture) {
+	if (texture.ids != NULL) {
+		for (std::map<const UINT32, GLuint>::iterator i = texture.ids->begin();
+		     i != texture.ids->end(); ++i) {
+			glDeleteTextures(1, &i->second);
+		}
+		delete texture.ids;
+		texture.ids = NULL;
+	} else {
+		glDeleteTextures(1, &texture.current_id);
+	}
+	texture.current_id = 0;
+}
+
+// Writes only accumulate a conservative byte interval. Visit cached textures
+// once before the next draw, after pending GL primitives have been completed.
+struct ogl_dirty_range {
+	bool pending = false;
+	UINT32 first = 0;
+	UINT32 last = 0;
+};
+static ogl_dirty_range texture_dirty[2];
+
+static void ogl_flush_texture_writes(int TMU) {
+	ogl_dirty_range &dirty = texture_dirty[TMU];
+	if (!dirty.pending) return;
+	const UINT32 mask = v->tmu[TMU].mask;
+	for (auto t = textures[TMU].begin(); t != textures[TMU].end();) {
+		const UINT32 size = t->second.width * t->second.height *
+			(t->second.format < 8 ? 1 : 2);
+		const UINT32 last = t->first + size - 1;
+		const bool overlaps = last <= mask
+			? t->first <= dirty.last && last >= dirty.first
+			: t->first <= dirty.last || (last & mask) >= dirty.first;
+		if (overlaps) {
+			VOGL_ClearBeginMode();
+			ogl_destroy_cached_texture(t->second);
+			textures[TMU].erase(t++);
+		} else {
+			++t;
+		}
+	}
+	dirty.pending = false;
+}
+
 void ogl_cache_texture(const poly_extra_data *extra, ogl_texture_data *td) {
-	voodoo_state *v=(voodoo_state*)extra->state;
+	v=(voodoo_state*)extra->state;
 	UINT32 texbase;
 
 	INT32 smax, tmax;
 	UINT32 *texrgbp;
 	GLuint texID;
 
-	UINT32 TEXMODE;
-
 	UINT32 num_tmus = 1;
 	if (v->tmu[1].ram != NULL) num_tmus++;
 
 	for (UINT32 j=0; j<num_tmus; j++) {
-		TEXMODE = j==0 ? extra->r_textureMode0 : extra->r_textureMode1;
+		ogl_flush_texture_writes(j);
+		UINT32 TEXMODE = (UINT32)(j==0 ? extra->r_textureMode0 : extra->r_textureMode1);
+		const UINT32 format = TEXMODE_FORMAT(TEXMODE);
+		const UINT32 ncc_table = (format & 7) == 1 ? TEXMODE_NCC_TABLE_SELECT(TEXMODE) : 0;
 
-		UINT32 ilod = v->tmu[j].lodmin >> 8;
-		if (!((v->tmu[j].lodmask >> ilod) & 1))
-			ilod++;
+		td[j].enable = false;
+		if (j < extra->texcount && v->tmu[j].lodmin < (8 << 8)) {
+			UINT32 ilod = (UINT32)(v->tmu[j].lodmin >> 8);
+			if (!((v->tmu[j].lodmask >> ilod) & 1))
+				ilod++;
 
-		texbase = v->tmu[j].lodoffset[ilod];
+			texbase = v->tmu[j].lodoffset[ilod];
 
-		if ( extra->texcount && (extra->texcount >= j) && (v->tmu[j].lodmin < (8 << 8)) ) {
+			const UINT32 width = (v->tmu[j].wmask >> ilod) + 1;
+			const UINT32 height = (v->tmu[j].hmask >> ilod) + 1;
 			bool valid_texid = true;
 			std::map<const UINT32, ogl_texmap>::iterator t;
 			t = textures[j].find(texbase);
-			bool reuse_id = false;
+			// A RAM address can be reused with a different texture layout.
+			if (t != textures[j].end() &&
+			    (t->second.format != format || t->second.width != width ||
+			     t->second.height != height || t->second.ilod != ilod ||
+			     t->second.lodmask != v->tmu[j].lodmask || t->second.ncc_table != ncc_table)) {
+				VOGL_ClearBeginMode();
+				ogl_destroy_cached_texture(t->second);
+				textures[j].erase(t);
+				t = textures[j].end();
+			}
 			if (t != textures[j].end())  {
 				if (t->second.valid_pal) {
 					texID = t->second.current_id;
-					if (!t->second.valid_data) {
-						valid_texid = false;
-						reuse_id = true;
-						t->second.valid_data = true;
-					}
 				} else {
-					UINT32 psum = calculate_palsum(j);
+					UINT32 psum = calculate_palsum(j, TEXMODE);
 					std::map<const UINT32, GLuint>::iterator u = t->second.ids->find(psum);
 					if (u != t->second.ids->end()) {
 						t->second.valid_pal = true;
@@ -398,8 +532,7 @@ void ogl_cache_texture(const poly_extra_data *extra, ogl_texture_data *td) {
 						valid_texid = false;
 //						LOG_MSG("texture removed... size %d",t->second.ids->size());
 						if (t->second.ids->size() > 8) {
-							std::map<const UINT32, GLuint>::iterator u;
-							for (u=t->second.ids->begin(); u!=t->second.ids->end(); u++) {
+							for (u=t->second.ids->begin(); u!=t->second.ids->end(); ++u) {
 								glDeleteTextures(1,&u->second);
 							}
 							t->second.ids->clear();
@@ -411,20 +544,18 @@ void ogl_cache_texture(const poly_extra_data *extra, ogl_texture_data *td) {
 				valid_texid = false;
 			}
 			if (!valid_texid) {
-				smax = (v->tmu[j].wmask >> ilod) + 1;
-				tmax = (v->tmu[j].hmask >> ilod) + 1;
+				smax = (INT32)width;
+				tmax = (INT32)height;
 
 				UINT32 texboffset = texbase;
 				texrgbp = (UINT32 *)&texrgb[0];
 				memset(texrgbp,0,256*256*4);
 
-				if (!reuse_id) {
-					texID = ogl_texture_index++;
-					glGenTextures(1, &texID);
-				}
+				texID = ogl_texture_index++;
+				glGenTextures(1, &texID);
 
-				if (TEXMODE_FORMAT(v->tmu[j].reg[textureMode].u) < 8) {
-					if (TEXMODE_FORMAT(v->tmu[j].reg[textureMode].u) != 5) {
+				if (format < 8) {
+					if (format != 5) {
 						for (int i=0; i<(smax*tmax); i++) {
 							UINT8 *texptr8 = (UINT8 *)&v->tmu[j].ram[(texboffset) & v->tmu[j].mask];
 							UINT32 data = v->tmu[j].lookup[*texptr8];
@@ -442,7 +573,7 @@ void ogl_cache_texture(const poly_extra_data *extra, ogl_texture_data *td) {
 							texrgbp++;
 						}
 					}
-				} else if (TEXMODE_FORMAT(v->tmu[j].reg[textureMode].u) >= 10 && TEXMODE_FORMAT(v->tmu[j].reg[textureMode].u) <= 12) {
+				} else if (format >= 10 && format <= 12) {
 					for (int i=0; i<(smax*tmax); i++) {
 						UINT16 *texptr16 = (UINT16 *)&v->tmu[j].ram[(texboffset) & v->tmu[j].mask];
 						UINT32 data = v->tmu[j].lookup[*texptr16];
@@ -450,10 +581,10 @@ void ogl_cache_texture(const poly_extra_data *extra, ogl_texture_data *td) {
 						texboffset+=2;
 						texrgbp++;
 					}
-				} else if (TEXMODE_FORMAT(v->tmu[j].reg[textureMode].u) != 14) {
+				} else if (format != 14) {
 					for (int i=0; i<(smax*tmax); i++) {
 						UINT16 *texptr16 = (UINT16 *)&v->tmu[j].ram[(texboffset) & v->tmu[j].mask];
-						UINT32 data = (v->tmu[j].lookup[*texptr16 & 0xFF] & 0xFFFFFF) | ((*texptr16 & 0xff00) << 16);
+						UINT32 data = (v->tmu[j].lookup[*texptr16 & 0xFF] & 0xFFFFFF) | ((*texptr16 & 0xff00u) << 16u);
 						*texrgbp = data;
 						texboffset+=2;
 						texrgbp++;
@@ -462,7 +593,7 @@ void ogl_cache_texture(const poly_extra_data *extra, ogl_texture_data *td) {
 					for (int i=0; i<(smax*tmax); i++) {
 						UINT16 *texptr16 = (UINT16 *)&v->tmu[j].ram[(texboffset) & v->tmu[j].mask];
 						UINT16 texel1 = *texptr16 & 0xFF;
-						UINT32 data = (v->tmu[j].lookup[texel1] & 0xFFFFFF) | ((*texptr16 & 0xff00) << 16);
+						UINT32 data = (v->tmu[j].lookup[texel1] & 0xFFFFFF) | ((*texptr16 & 0xff00u) << 16u);
 						*texrgbp = data;
 						texboffset+=2;
 						texrgbp++;
@@ -471,7 +602,7 @@ void ogl_cache_texture(const poly_extra_data *extra, ogl_texture_data *td) {
 
 				texrgbp = (UINT32 *)&texrgb[0];
 //				LOG_MSG("texid %d format %d -- %d x %d",
-//					texID,TEXMODE_FORMAT(v->tmu[j].reg[textureMode].u),smax,tmax);
+//					texID,format,smax,tmax);
 
 				glBindTexture(GL_TEXTURE_2D, texID);
 				glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
@@ -479,31 +610,29 @@ void ogl_cache_texture(const poly_extra_data *extra, ogl_texture_data *td) {
 				glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,TEXMODE_CLAMP_S(TEXMODE)?GL_CLAMP_TO_EDGE:GL_REPEAT);
 				glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,TEXMODE_CLAMP_T(TEXMODE)?GL_CLAMP_TO_EDGE:GL_REPEAT);
 				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, smax, tmax, 0, GL_BGRA_EXT, GL_UNSIGNED_INT_8_8_8_8_REV, texrgbp);
-				glGenerateMipmap(GL_TEXTURE_2D);
-				UINT32 palsum=0;
-				if ((TEXMODE_FORMAT(v->tmu[j].reg[textureMode].u)==0x05) || (TEXMODE_FORMAT(v->tmu[j].reg[textureMode].u)==0x0e)) {
-					palsum = calculate_palsum(j);
+				extern PFNGLGENERATEMIPMAPEXTPROC glGenerateMipmapEXT;
+				glGenerateMipmapEXT(GL_TEXTURE_2D);
+				if (ogl_palette_format(format)) {
+					UINT32 palsum = calculate_palsum(j, TEXMODE);
 					if (t == textures[j].end()) {
 						std::map<const UINT32, GLuint>* ids = new std::map<const UINT32, GLuint>();
 						(*ids)[palsum] = texID;
-						ogl_texmap tex = { true, true, TEXMODE_FORMAT(v->tmu[j].reg[textureMode].u),
-											texID, ids };
+						ogl_texmap tex = { true, format, texID, ids,
+							width, height, ilod, v->tmu[j].lodmask, ncc_table };
 						textures[j][texbase] = tex;
 					} else {
 						(*textures[j][texbase].ids)[palsum] = texID;
 						textures[j][texbase].current_id = texID;
 					}
 				} else {
-					ogl_texmap tex = { true, true, TEXMODE_FORMAT(v->tmu[j].reg[textureMode].u),
-										texID, NULL };
+					ogl_texmap tex = { true, format, texID, NULL,
+						width, height, ilod, v->tmu[j].lodmask, ncc_table };
 					textures[j][texbase] = tex;
 				}
 			}
 
 			td[j].texID = texID;
 			td[j].enable = true;
-		} else {
-			td[j].enable = false;
 		}
 	}
 }
@@ -511,29 +640,26 @@ void ogl_cache_texture(const poly_extra_data *extra, ogl_texture_data *td) {
 void voodoo_ogl_invalidate_paltex(void) {
 	std::map<const UINT32, ogl_texmap>::iterator t;
 	for (int j=0; j<2; j++) {
-		for (t=textures[j].begin(); t!=textures[j].end(); t++) {
-			if ((t->second.format == 0x05) || (t->second.format == 0x0e)) {
+		for (t=textures[j].begin(); t!=textures[j].end(); ++t) {
+			if (ogl_palette_format(t->second.format)) {
 				t->second.valid_pal = false;
 			}
 		}
 	}
 }
 
-
-GLhandleARB m_hProgramObject   = (GLhandleARB)NULL;
-
+GLhandleARB m_hProgramObject = 0;
 
 void ogl_printInfoLog(GLhandleARB obj)
 {
     int infologLength = 0;
     int charsWritten  = 0;
-    char *infoLog;
 
     glGetObjectParameterivARB(obj, GL_OBJECT_INFO_LOG_LENGTH_ARB, &infologLength);
 
     if (infologLength > 0)
     {
-		infoLog = (char *)malloc(infologLength);
+		char *infoLog = (char *)malloc((size_t)infologLength);
 		glGetInfoLogARB(obj, infologLength, &charsWritten, infoLog);
 		LOG_MSG("%s\n",infoLog);
 		free(infoLog);
@@ -541,9 +667,9 @@ void ogl_printInfoLog(GLhandleARB obj)
 }
 
 void ogl_sh_tex_combine(std::string *strFShader, const int TMU, const poly_extra_data *extra) {
-	voodoo_state *v=(voodoo_state*)extra->state;
+	v=(voodoo_state*)extra->state;
 
-	UINT32 TEXMODE     = v->tmu[TMU].reg[textureMode].u;
+	UINT32 TEXMODE = (UINT32)(TMU == 0 ? extra->r_textureMode0 : extra->r_textureMode1);
 
 	if (!TEXMODE_TC_ZERO_OTHER(TEXMODE))
 		*strFShader += "  tt.rgb = cother.rgb;\n";
@@ -645,7 +771,7 @@ void ogl_sh_tex_combine(std::string *strFShader, const int TMU, const poly_extra
 }
 
 void ogl_sh_color_path(std::string *strFShader, const poly_extra_data *extra) {
-	voodoo_state *v=(voodoo_state*)extra->state;
+	v=(voodoo_state*)extra->state;
 
 	UINT32 FBZCOLORPATH = v->reg[fbzColorPath].u;
 	UINT32 FBZMODE = v->reg[fbzMode].u;
@@ -854,7 +980,7 @@ void ogl_sh_color_path(std::string *strFShader, const poly_extra_data *extra) {
 }
 
 void ogl_sh_fog(std::string *strFShader, const poly_extra_data *extra) {
-	voodoo_state *v=(voodoo_state*)extra->state;
+	v=(voodoo_state*)extra->state;
 
 	UINT32 FOGMODE = v->reg[fogMode].u;
 
@@ -910,7 +1036,7 @@ void ogl_sh_fog(std::string *strFShader, const poly_extra_data *extra) {
 
 
 void ogl_shaders(const poly_extra_data *extra) {
-	voodoo_state *v=(voodoo_state*)extra->state;
+	v=(voodoo_state*)extra->state;
 
 	GLint res;
 	std::string strVShader, strFShader;
@@ -918,7 +1044,7 @@ void ogl_shaders(const poly_extra_data *extra) {
 	/* shaders extensions not loaded */
 	if (!glCreateShaderObjectARB) return;
 
-	UINT32 FBZMODE      = extra->r_fbzMode;
+//	UINT32 FBZMODE      = extra->r_fbzMode;
 	UINT32 FOGMODE      = extra->r_fogMode;
 	UINT32 texcount     = extra->texcount;
 
@@ -1051,9 +1177,9 @@ void ogl_shaders(const poly_extra_data *extra) {
 
 		/* use this shader */
 		glUseProgramObjectARB(m_hProgramObject);
-		extra->info->so_shader_program=m_hProgramObject;
-		extra->info->so_vertex_shader=m_hVertexShader;
-		extra->info->so_fragment_shader=m_hFragmentShader;
+		extra->info->so_shader_program=(uintptr_t)m_hProgramObject;
+		extra->info->so_vertex_shader=(uintptr_t)m_hVertexShader;
+		extra->info->so_fragment_shader=(uintptr_t)m_hFragmentShader;
 
 		extra->info->shader_ready=true;
 
@@ -1079,9 +1205,9 @@ void ogl_shaders(const poly_extra_data *extra) {
 		extra->info->shader_ulocations=locations;
 	} else {
 		/* use existing shader program */
-		if (m_hProgramObject != extra->info->so_shader_program) {
-			glUseProgramObjectARB(extra->info->so_shader_program);
-			m_hProgramObject = extra->info->so_shader_program;
+		if (m_hProgramObject != (GLhandleARB)extra->info->so_shader_program) {
+			glUseProgramObjectARB((GLhandleARB)extra->info->so_shader_program);
+			m_hProgramObject = (GLhandleARB)extra->info->so_shader_program;
 		}
 	}
 
@@ -1097,8 +1223,8 @@ void ogl_shaders(const poly_extra_data *extra) {
 
 
 void voodoo_ogl_draw_triangle(poly_extra_data *extra) {
-	voodoo_state *v=extra->state;
-	ogl_texture_data td[2];
+	v=extra->state;
+	ogl_texture_data td[2] = {};
 	ogl_vertex_data vd[3];
 
 	VOGL_ClearBeginMode();
@@ -1108,12 +1234,18 @@ void voodoo_ogl_draw_triangle(poly_extra_data *extra) {
 
 	UINT32 ALPHAMODE = extra->r_alphaMode;
 	UINT32 FBZMODE   = extra->r_fbzMode;
+    const bool scissored = FBZMODE_ENABLE_CLIPPING(FBZMODE) && ogl_scissored();
 
 
 	ogl_get_vertex_data(v->fbi.ax, v->fbi.ay, (void*)extra, &vd[0]);
 	ogl_get_vertex_data(v->fbi.bx, v->fbi.by, (void*)extra, &vd[1]);
 	ogl_get_vertex_data(v->fbi.cx, v->fbi.cy, (void*)extra, &vd[2]);
 
+	for (int i = 0; i < 3; i++)
+	{
+		vd[i].x = (vd[i].x * new_width) / v->fbi.width;
+		vd[i].y = (vd[i].y * new_height) / v->fbi.height;
+	}
 
 	if (FBZMODE_DEPTH_SOURCE_COMPARE(FBZMODE) && VOGL_CheckFeature(VOGL_HAS_STENCIL_BUFFER)) {
 		if (m_hProgramObject != 0) {
@@ -1158,10 +1290,10 @@ void voodoo_ogl_draw_triangle(poly_extra_data *extra) {
 	ogl_shaders(extra);
 
 	if (extra->texcount > 0) {
-		for (int t=0; t<2; t++)
+		for (unsigned int t=0; t<2; t++)
 		if ( td[t].enable ) {
-			UINT32 TEXMODE = v->tmu[t].reg[textureMode].u;
-			glActiveTextureARB(GL_TEXTURE0_ARB+t);
+			UINT32 TEXMODE = (UINT32)(t == 0 ? extra->r_textureMode0 : extra->r_textureMode1);
+			glActiveTexture(GL_TEXTURE0_ARB+t);
 			glBindTexture (GL_TEXTURE_2D, td[t].texID);
 			if (!extra->info->shader_ready) {
 				glEnable (GL_TEXTURE_2D);
@@ -1169,15 +1301,15 @@ void voodoo_ogl_draw_triangle(poly_extra_data *extra) {
 				glTexEnvi (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 			} else {
 				if (extra->info->shader_ulocations[6+t] >= 0)
-					glUniform1iARB(extra->info->shader_ulocations[6+t],t);
+					glUniform1iARB(extra->info->shader_ulocations[6+t],(GLint)t);
 			}
 
 			GLint minFilter;
-			minFilter = GL_NEAREST + TEXMODE_MINIFICATION_FILTER(TEXMODE);
+			minFilter = (int)GL_NEAREST + (int)TEXMODE_MINIFICATION_FILTER(TEXMODE);
 			if (v->tmu[t].lodmin != v->tmu[t].lodmax)
-				minFilter += 0x0100 + TEXMODE_TRILINEAR(TEXMODE)*2;
+				minFilter += 0x0100 + (int)TEXMODE_TRILINEAR(TEXMODE)*2;
 			glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,minFilter);
-			glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST+TEXMODE_MAGNIFICATION_FILTER(TEXMODE));
+			glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,(int)GL_NEAREST+(int)TEXMODE_MAGNIFICATION_FILTER(TEXMODE));
 			glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,TEXMODE_CLAMP_S(TEXMODE)?GL_CLAMP_TO_EDGE:GL_REPEAT);
 			glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,TEXMODE_CLAMP_T(TEXMODE)?GL_CLAMP_TO_EDGE:GL_REPEAT);
 		}
@@ -1237,18 +1369,18 @@ void voodoo_ogl_draw_triangle(poly_extra_data *extra) {
 
 	glBegin(GL_TRIANGLES);
 
-	for (int i=0;i<3;i++) {
+	for (unsigned int i=0;i<3;i++) {
 		glColor4fv(&vd[i].r);
 
-		for (int t=0;t<2;t++)
+		for (unsigned int t=0;t<2;t++)
 			if (td[t].enable) {
-				glMultiTexCoord4fvARB(GL_TEXTURE0_ARB+t,&vd[i].m[t].sw);
-				if (extra->info->shader_ulocations[10+t] >= 0)
-					glVertexAttrib1fARB(extra->info->shader_ulocations[10+t],vd[i].m[t].lodblend);
+				glMultiTexCoord4fv(GL_TEXTURE0_ARB+t,&vd[i].m[t].sw);
+				if (extra->info->shader_ulocations[10u+t] >= 0)
+					glVertexAttrib1fARB((GLuint)extra->info->shader_ulocations[10u+t],vd[i].m[t].lodblend);
 			}
 
 		if (extra->info->shader_ulocations[9] >= 0)
-			glVertexAttrib1fARB(extra->info->shader_ulocations[9],vd[i].fogblend);
+			glVertexAttrib1fARB((GLuint)extra->info->shader_ulocations[9],vd[i].fogblend);
 
 		glVertex3fv(&vd[i].x);
 	}
@@ -1258,6 +1390,8 @@ void voodoo_ogl_draw_triangle(poly_extra_data *extra) {
 	if (FBZMODE_DEPTH_SOURCE_COMPARE(FBZMODE) && VOGL_CheckFeature(VOGL_HAS_STENCIL_BUFFER)) {
 		glDisable(GL_STENCIL_TEST);
 	}
+
+	if (scissored) glDisable(GL_SCISSOR_TEST);
 
 	if (!extra->info->shader_ready) {
 		glDisable (GL_TEXTURE_2D);
@@ -1279,24 +1413,27 @@ void voodoo_ogl_swap_buffer() {
 }
 
 
-void voodoo_ogl_texture_clear(UINT32 texbase, int TMU) {
-	std::map<const UINT32, ogl_texmap>::iterator t;
-	t=textures[TMU].find(texbase);
-	if (t != textures[TMU].end()) {
-		VOGL_ClearBeginMode();
-		if (t->second.ids != NULL) {
-			std::map<const UINT32, GLuint>::iterator u;
-			for (u=t->second.ids->begin(); u!=t->second.ids->end(); u++) {
-				glDeleteTextures(1,&u->second);
-			}
-			delete t->second.ids;
-			t->second.ids = NULL;
-		} else {
-			t->second.valid_data = false;
-		}
-		textures[TMU].erase(t);
+void voodoo_ogl_texture_clear(UINT32 address, int TMU) {
+	if (textures[TMU].empty()) return;
+	const UINT32 mask = v->tmu[TMU].mask;
+	UINT32 first = address & mask;
+	UINT32 last = (first + 3) & mask;
+	// A wrapped dword conservatively dirties the whole circular address space.
+	if (last < first) {
+		first = 0;
+		last = mask;
+	}
+	ogl_dirty_range &dirty = texture_dirty[TMU];
+	if (!dirty.pending) {
+		dirty.first = first;
+		dirty.last = last;
+		dirty.pending = true;
+	} else {
+		if (first < dirty.first) dirty.first = first;
+		if (last > dirty.last) dirty.last = last;
 	}
 }
+
 
 void voodoo_ogl_draw_pixel(int x, int y, bool has_rgb, bool has_alpha, int r, int g, int b, int a) {
 	if (m_hProgramObject != 0) {
@@ -1320,7 +1457,20 @@ void voodoo_ogl_draw_pixel(int x, int y, bool has_rgb, bool has_alpha, int r, in
 
 	VOGL_BeginMode(GL_POINTS);
 	glColor4ub((GLubyte)(r&0xff), (GLubyte)(g&0xff), (GLubyte)(b&0xff), (GLubyte)(a&0xff));
-	glVertex2i(x, y);
+	float dx = (float)new_width / (float)v->fbi.width;
+	float dy = (float)new_height / (float)v->fbi.height;
+	int startx = (int)(x*dx);
+	int endx = (int)((x + 1)*dx);
+	int starty = (int)(y*dy);
+	int endy = (int)((y + 1)*dy);
+
+	for (int nx = startx; nx < endx; nx++)
+	{
+		for (int ny = starty; ny < endy; ny++)
+		{
+			glVertex2i(nx, ny);
+		}
+	}
 }
 
 void voodoo_ogl_draw_z(int x, int y, int z) {
@@ -1347,7 +1497,20 @@ void voodoo_ogl_draw_z(int x, int y, int z) {
 
 	VOGL_BeginMode(GL_POINTS);
 //	glBegin(GL_POINTS);
-	glVertex3i(x, y, z);	// z adjustment??
+	float dx = (float)new_width / (float)v->fbi.width;
+	float dy = (float)new_height / (float)v->fbi.height;
+	int startx = (int)(x*dx);
+	int endx = (int)((x + 1)*dx);
+	int starty = (int)(y*dy);
+	int endy = (int)((y + 1)*dy);
+
+	for (int nx = startx; nx < endx; nx++)
+	{
+		for (int ny = starty; ny < endy; ny++)
+		{
+			glVertex3i(nx, ny, z);	// z adjustment??
+		}
+	}
 //	glEnd();
 }
 
@@ -1388,12 +1551,26 @@ void voodoo_ogl_draw_pixel_pipeline(int x, int y, int r, int g, int b) {
 //	glBegin(GL_POINTS);
 //	glColor3f((float)r/255.0f, (float)g/255.0f, (float)b/255.0f);
 	glColor3ub((GLubyte)(r&0xff), (GLubyte)(g&0xff), (GLubyte)(b&0xff));
-	glVertex2f((float)x, (float)y);
+	float dx = (float)new_width / (float)v->fbi.width;
+	float dy = (float)new_height / (float)v->fbi.height;
+	int startx = (int)(x*dx);
+	int endx = (int)((x + 1)*dx);
+	int starty = (int)(y*dy);
+	int endy = (int)((y + 1)*dy);
+
+	for (int nx = startx; nx < endx; nx++)
+	{
+		for (int ny = starty; ny < endy; ny++)
+		{
+			glVertex2i(nx, ny);
+		}
+	}
 //	glEnd();
 }
 
 
 void voodoo_ogl_clip_window(voodoo_state *v) {
+    (void)v;//UNUSED
 /*	VOGL_ClearBeginMode();
 
 	int sx = (v->reg[clipLeftRight].u >> 16) & 0x3ff;
@@ -1422,30 +1599,9 @@ void voodoo_ogl_fastfill(void) {
 
 	VOGL_SetDepthMaskMode(true);
 
-	int sx = (v->reg[clipLeftRight].u >> 16) & 0x3ff;
-	int ex = (v->reg[clipLeftRight].u >> 0) & 0x3ff;
-	int sy = (v->reg[clipLowYHighY].u >> 16) & 0x3ff;
-	int ey = (v->reg[clipLowYHighY].u >> 0) & 0x3ff;
+    const bool scissored = ogl_scissored();
 
-//	if (FBZMODE_Y_ORIGIN(v->reg[fbzMode].u))
-	{
-		int tmp = (v->fbi.yorigin+1 - ey) & 0x3ff;
-		ey = (v->fbi.yorigin+1 - sy) & 0x3ff;
-		sy = tmp;
-	}
-
-	bool scissors_needed = true;
-	if ((sx == 0) && (sy == 0)) {
-		if ((ex == v->fbi.width) && (ey == v->fbi.height)) scissors_needed = false;
-	}
-
-	if (scissors_needed) {
-		glEnable(GL_SCISSOR_TEST);
-		glScissor(sx,sy,ex-sx,ey-sy);
-	}
-
-
-	Bit32u clear_mask=0;
+	uint32_t clear_mask=0;
 	if (FBZMODE_RGB_BUFFER_MASK(v->reg[fbzMode].u)) {
 		clear_mask|=GL_COLOR_BUFFER_BIT;
 
@@ -1476,10 +1632,8 @@ void voodoo_ogl_fastfill(void) {
 
 	if (clear_mask) glClear(clear_mask);
 
-	if (scissors_needed) {
-		glScissor(0,0,v->fbi.width,v->fbi.height);
-		glDisable(GL_SCISSOR_TEST);
-	}
+    if (scissored)
+        glDisable(GL_SCISSOR_TEST);
 }
 
 void voodoo_ogl_clear(void) {
@@ -1501,21 +1655,23 @@ void voodoo_ogl_clear(void) {
 UINT32 voodoo_ogl_read_pixel(int x, int y) {
 	UINT32 data[2];
 	if ((x < 0) || (y < 0) || (x >= (INT32)v->fbi.width) || (y >= (INT32)v->fbi.height)) return 0xffffffff;
+	x = (x * new_width)  / v->fbi.width;
+	y = (y * new_height) / v->fbi.height;
 
 	UINT32 mode=GL_RGBA;
 	switch (LFBMODE_READ_BUFFER_SELECT(v->reg[lfbMode].u)) {
 		case 0:			/* front buffer */
 			VOGL_SetReadMode(true);
 			if ((cached_line_front_y != y) || (x+1 >= cached_line_front_width)) {
-				if (cached_line_front_length<(INT32)v->fbi.width) {
+				if (cached_line_front_length<(INT32)new_width) {
 					if (cached_line_front_data!=NULL) free(cached_line_front_data);
-					size_t span_length=((v->fbi.width+64)&(~15));
+					size_t span_length=((new_width+64u)&(~15u));
 					cached_line_front_data=(UINT32*)malloc(sizeof(UINT32)*span_length);
 					cached_line_front_length=(INT32)span_length;
 				}
-				glReadPixels(0,v->fbi.height-y,v->fbi.width,1,mode,GL_UNSIGNED_BYTE,cached_line_front_data);
+				glReadPixels(0,(int)new_height-y,(int)new_width,1,mode,GL_UNSIGNED_BYTE,cached_line_front_data);
 				cached_line_front_y=y;
-				cached_line_front_width = (INT32)v->fbi.width;
+				cached_line_front_width = (INT32)new_width;
 			}
 			data[0]=cached_line_front_data[x];
 			data[1]=cached_line_front_data[x+1];
@@ -1523,15 +1679,15 @@ UINT32 voodoo_ogl_read_pixel(int x, int y) {
 		case 1:			/* back buffer */
 			VOGL_SetReadMode(false);
 			if ((cached_line_back_y != y) || (x+1 >= cached_line_back_width)) {
-				if (cached_line_back_length<(INT32)v->fbi.width) {
+				if (cached_line_back_length<(INT32)new_width) {
 					if (cached_line_back_data!=NULL) free(cached_line_back_data);
-					size_t span_length=((v->fbi.width+64)&(~15));
+					size_t span_length=((new_width+64u)&(~15u));
 					cached_line_back_data=(UINT32*)malloc(sizeof(UINT32)*span_length);
 					cached_line_back_length=(INT32)span_length;
 				}
-				glReadPixels(0,v->fbi.height-y,v->fbi.width,1,mode,GL_UNSIGNED_BYTE,cached_line_back_data);
+				glReadPixels(0,(int)new_height-y,(int)new_width,1,mode,GL_UNSIGNED_BYTE,cached_line_back_data);
 				cached_line_back_y=y;
-				cached_line_back_width = (INT32)v->fbi.width;
+				cached_line_back_width = (INT32)new_width;
 			}
 			data[0]=cached_line_back_data[x];
 			data[1]=cached_line_back_data[x+1];
@@ -1539,7 +1695,7 @@ UINT32 voodoo_ogl_read_pixel(int x, int y) {
 		case 2:			/* aux buffer */
 			mode=GL_DEPTH_COMPONENT;
 			VOGL_SetReadMode(false);
-			glReadPixels(x,v->fbi.height-y,2,1,mode,GL_UNSIGNED_INT,&data);
+			glReadPixels(x,new_height-y,2,1,mode,GL_UNSIGNED_INT,&data);
 			return ((data[0]>>16)&0xffff) | (data[1] & 0xffff0000);
 		default:
 			E_Exit("read from invalid buf %x",LFBMODE_READ_BUFFER_SELECT(v->reg[lfbMode].u));
@@ -1562,24 +1718,39 @@ void voodoo_ogl_set_window(voodoo_state *v) {
 
 	// 	matrix mode GL_PROJECTION assumed
 	bool size_changed=false;
-	if ((v->fbi.width!=last_width) || (v->fbi.height!=last_height)) size_changed=true;
+	if ((new_width!=last_width) || (new_height!=last_height)) size_changed=true;
 	if (size_changed || (last_orientation != (INT32)FBZMODE_Y_ORIGIN(v->reg[fbzMode].u))) {
 		glLoadIdentity( );
 		if (FBZMODE_Y_ORIGIN(v->reg[fbzMode].u))
-			glOrtho( 0, v->fbi.width, 0, v->fbi.height, 0.0f, -1.0f );
+			glOrtho( 0, new_width, 0, new_height, 0.0f, -1.0f );
 		else
-			glOrtho( 0, v->fbi.width, v->fbi.height, 0, 0.0f, -1.0f );
+			glOrtho( 0, new_width, new_height, 0, 0.0f, -1.0f );
 		if (last_orientation != (INT32)FBZMODE_Y_ORIGIN(v->reg[fbzMode].u))
 			last_orientation = FBZMODE_Y_ORIGIN(v->reg[fbzMode].u);
 	}
 	if (size_changed) {
-		glViewport( 0, 0, v->fbi.width, v->fbi.height );
-		last_width = v->fbi.width;
-		last_height = v->fbi.height;
+		//correction for viewport if 640x400
+		if( new_height < 480 && GFX_IsFullscreen()) adjust_y=(480-new_height)/2;
+		if( new_width < 640 && GFX_IsFullscreen()) adjust_x=(640-new_width)/2;
+		glViewport( adjust_x, adjust_y, (int)new_width, (int)new_height );
+		last_width = new_width;
+		last_height = new_height;
 	}
 }
 
+extern bool RestrictDOSBoxXMenu;
+
 void voodoo_ogl_reset_videomode(void) {
+#if defined(WIN32) && !defined(C_SDL2)
+    /* always show the menu */
+    void DOSBox_SetMenu(void);
+    DOSBox_SetMenu();
+#else
+	DOSBox_NoMenu();
+#endif
+
+  GFX_DisplayMainMenubar(false);
+
 	last_clear_color=0;
 
 	last_width=0;
@@ -1590,7 +1761,9 @@ void voodoo_ogl_reset_videomode(void) {
 
 	GFX_TearDown();
 
+#if !defined(C_SDL2)
 	bool full_sdl_restart = true;	// make dependent on surface=opengl
+#endif
 
 	SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
 	SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
@@ -1606,7 +1779,14 @@ void voodoo_ogl_reset_videomode(void) {
 
 	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-#if defined (WIN32) && SDL_VERSION_ATLEAST(1, 2, 11)
+	/*glMatrixMode( GL_PROJECTION );
+	glLoadIdentity();
+	glOrtho( 0, v->fbi.width, v->fbi.height, 0, -1, 1 );
+	glMatrixMode( GL_MODELVIEW );
+	glLoadIdentity();*/
+	// END OF FIX
+
+#if defined (WIN32) && SDL_VERSION_ATLEAST(1, 2, 11) && !defined(C_SDL2)
 	SDL_GL_SetAttribute( SDL_GL_SWAP_CONTROL, 0 );
 #endif
 
@@ -1614,40 +1794,50 @@ void voodoo_ogl_reset_videomode(void) {
 	// broken on windows (longstanding SDL bug), may help other platforms to force hardware acceleration
 	SDL_GL_SetAttribute( SDL_GL_ACCELERATED_VISUAL, 1 );
 #endif
-
-	if (ogl_surface != NULL) {
+/*
+    if (ogl_surface != NULL) {
 		SDL_FreeSurface(ogl_surface);
 		ogl_surface = NULL;
 	}
+*/
 
+#if DOSBOXMENU_TYPE != DOSBOXMENU_SDLDRAW
+	if (new_height<v->fbi.height)
+#endif
+		new_height = v->fbi.height;
+#if DOSBOXMENU_TYPE != DOSBOXMENU_SDLDRAW
+	if (new_width < v->fbi.width)
+#endif
+		new_width = v->fbi.width;
+
+#if defined(C_SDL2)
+    GFX_SetResizeable(true);
+    sdl.window = GFX_SetSDLWindowMode(new_width, new_height, SCREEN_OPENGL);
+    if (sdl.window != NULL) ogl_surface = SDL_GetWindowSurface(sdl.window);
+	if (ogl_surface == NULL)
+		E_Exit("VOODOO: opengl init error");
+#else
 	Uint32 sdl_flags = SDL_OPENGL;
+    sdl_flags |= SDL_RESIZABLE;
 
-	if (GFX_LazyFullscreenRequested()) GFX_SwitchFullscreenNoReset();
-
-	if (GFX_IsFullscreen()) {
-		sdl_flags |= SDL_FULLSCREEN;
-	} else {
-		ogl_surface = SDL_SetVideoMode(v->fbi.width, v->fbi.height, 32, sdl_flags);
-	}
-
-	if ((ogl_surface != NULL) && (sdl_flags & SDL_FULLSCREEN)) SDL_Delay(500);
+	ogl_surface = SDL_SetVideoMode(new_width, new_height, 32, sdl_flags);
 
 	if (ogl_surface == NULL) {
 		if (full_sdl_restart) {
 			SDL_QuitSubSystem(SDL_INIT_VIDEO);
 			SDL_InitSubSystem(SDL_INIT_VIDEO);
-			ogl_surface = SDL_SetVideoMode(v->fbi.width, v->fbi.height, 32, sdl_flags);
+			ogl_surface = SDL_SetVideoMode(new_width, new_height, 32, sdl_flags);
 		}
 		if (ogl_surface == NULL) {
 			has_alpha = false;
 			SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
-			if (SDL_SetVideoMode(v->fbi.width, v->fbi.height, 32, sdl_flags) == 0) {
+			if ((ogl_surface = SDL_SetVideoMode(new_width, new_height, 32, sdl_flags)) == NULL) {
 				has_stencil = false;
 				SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
-				if (SDL_SetVideoMode(v->fbi.width, v->fbi.height, 32, sdl_flags) == 0) {
+				if ((ogl_surface = SDL_SetVideoMode(new_width, new_height, 32, sdl_flags)) == NULL) {
 					if (sdl_flags & SDL_FULLSCREEN) {
 						sdl_flags &= ~(SDL_FULLSCREEN);
-						if (SDL_SetVideoMode(v->fbi.width, v->fbi.height, 32, sdl_flags) == 0) {
+						if ((ogl_surface = SDL_SetVideoMode(new_width, new_height, 32, sdl_flags)) == NULL) {
 							E_Exit("VOODOO: opengl init error");
 						}
 					} else {
@@ -1660,9 +1850,22 @@ void voodoo_ogl_reset_videomode(void) {
 			}
 		}
 	}
+#endif
+  ApplyPreventCap();
 
-	GFX_SwitchLazyFullscreen(true);
+  v->ogl_dimchange = true;
 
+	glViewport( 0, 0, new_width, new_height );
+	last_width = new_width;
+	last_height = new_height;
+
+    /* NTS: Some demoscene 3Dfx stuff looks terrible without this.
+     *      This is said to be the initial state of an OpenGL context.
+     *      This is in direct contradiction to the OpenGL output setup
+     *      in src/gui/sdlmain.cpp that sets up GL_FLAT shading */
+  glShadeModel (GL_SMOOTH);
+
+  GFX_DisplayMainMenubar(false);
 	GFX_UpdateSDLCaptureState();
 
 	int value;
@@ -1695,13 +1898,22 @@ void voodoo_ogl_reset_videomode(void) {
 
 	GLint depth_csize;
 	glGetIntegerv(GL_DEPTH_BITS, &depth_csize);
-	if (depth_csize == 24) {
-	} else if (depth_csize == 16) {
-	} else if (depth_csize < 16) {
+	if (depth_csize < 16) {
 		LOG_MSG("VOODOO: OpenGL: invalid depth size %d",depth_csize);
 	}
 
-	LOG_MSG("VOODOO: OpenGL: mode set, resolution %d:%d %s", v->fbi.width, v->fbi.height, (sdl_flags & SDL_FULLSCREEN) ? "(fullscreen)" : "");
+#if defined(WIN32) && !defined(C_SDL2)
+	// Windows SDL 1.x builds may destroy and re-create the window, and lose our menu bar.
+	// make sure to put it back.
+	bool OpenGL_using(void);
+	void DOSBox_SetMenu(void);
+	if (OpenGL_using()) DOSBox_SetMenu();
+#endif
+
+	/* Something in Windows keeps changing the shade model on us from the last glShadeModel() call. Change it back. */
+	glShadeModel(GL_SMOOTH);
+
+	LOG_MSG("VOODOO: OpenGL: mode set, resolution %d:%d", new_width, new_height);
 }
 
 void voodoo_ogl_update_dimensions(void) {
@@ -1735,6 +1947,9 @@ bool voodoo_ogl_init(voodoo_state *v) {
 		return false;
 	}
 
+    transparency = 0;
+    SetWindowTransparency(static_cast<Section_prop *>(control->GetSection("sdl"))->Get_int("transparency"));
+
 /*	std::string features = "";
 	if (VOGL_CheckFeature(VOGL_HAS_SHADERS)) features += " shader";
 	if (VOGL_CheckFeature(VOGL_HAS_ALPHA_PLANE)) features += " alpha-plane";
@@ -1762,20 +1977,11 @@ void voodoo_ogl_leave(bool leavemode) {
 
 	std::map<const UINT32, ogl_texmap>::iterator t;
 	for (int j=0; j<2; j++) {
-		for (t=textures[j].begin(); t!=textures[j].end(); t++) {
-			if (t->second.ids != NULL) {
-				std::map<const UINT32, GLuint>::iterator u;
-				for (u=t->second.ids->begin(); u!=t->second.ids->end(); u++) {
-					glDeleteTextures(1,&u->second);
-				}
-				if (!t->second.ids->empty()) t->second.ids->clear();
-				delete t->second.ids;
-				t->second.ids = NULL;
-			} else {
-				glDeleteTextures(1,&t->second.current_id);
-			}
+		for (t=textures[j].begin(); t!=textures[j].end(); ++t) {
+			ogl_destroy_cached_texture(t->second);
 		}
-		if (!textures[j].empty()) textures[j].clear();
+		textures[j].clear();
+		texture_dirty[j].pending = false;
 	}
 
 
@@ -1792,11 +1998,11 @@ void voodoo_ogl_leave(bool leavemode) {
 				info->shader_ulocations=NULL;
 
 				if (info->so_shader_program > 0) {
-					if (info->so_vertex_shader >= 0) glDetachObjectARB(info->so_shader_program, info->so_vertex_shader);
-					if (info->so_fragment_shader >= 0) glDetachObjectARB(info->so_shader_program, info->so_fragment_shader);
-					if (info->so_vertex_shader >= 0) glDeleteObjectARB(info->so_vertex_shader);
-					if (info->so_fragment_shader >= 0) glDeleteObjectARB(info->so_fragment_shader);
-					glDeleteProgram(info->so_shader_program);
+					if (info->so_vertex_shader > 0) glDetachObjectARB((GLhandleARB)info->so_shader_program, (GLhandleARB)info->so_vertex_shader);
+					if (info->so_fragment_shader > 0) glDetachObjectARB((GLhandleARB)info->so_shader_program, (GLhandleARB)info->so_fragment_shader);
+					if (info->so_vertex_shader > 0) glDeleteObjectARB((GLhandleARB)info->so_vertex_shader);
+					if (info->so_fragment_shader > 0) glDeleteObjectARB((GLhandleARB)info->so_fragment_shader);
+					glDeleteObjectARB((GLhandleARB)info->so_shader_program);
 				}
 
 				info->shader_ready=false;
@@ -1811,18 +2017,23 @@ void voodoo_ogl_leave(bool leavemode) {
 	if (leavemode) {
 		LOG_MSG("VOODOO: OpenGL: quit");
 
-		GFX_SwitchLazyFullscreen(false);
-		if (ogl_surface != NULL) {
-			SDL_FreeSurface(ogl_surface);
-			ogl_surface = NULL;
-		}
-		GFX_RestoreMode();
-	}
+        ogl_surface = NULL;
+        GFX_DisplayMainMenubar(true);
+        GFX_RestoreMode();
+#if defined(C_SDL2)
+        if (Direct3D_using()) {
+            GFX_SetSDLWindowMode(currentWindowWidth, currentWindowHeight, SCREEN_SURFACE);
+            change_output(6);
+        }
+#endif
+        transparency = 0;
+        SetWindowTransparency(static_cast<Section_prop *>(control->GetSection("sdl"))->Get_int("transparency"));
+    }
 }
 
 void voodoo_ogl_shutdown(voodoo_state *v) {
 	// TODO revert to previous video mode //
-
+	new_width = new_height = 0;
 	voodoo_ogl_leave(false);
 
 	v->active = false;
@@ -1832,16 +2043,19 @@ void voodoo_ogl_shutdown(voodoo_state *v) {
 
 
 bool voodoo_ogl_init(voodoo_state *v) {
+    (void)v;
 	return false;
 }
 
-void voodoo_ogl_leave(bool leavemode) {
+void voodoo_ogl_leave(void) {
 }
 
 void voodoo_ogl_shutdown(voodoo_state *v) {
+    (void)v;
 }
 
 void voodoo_ogl_set_window(voodoo_state *v) {
+    (void)v;
 	E_Exit("invalid call to voodoo_ogl_set_window");
 }
 
@@ -1853,10 +2067,6 @@ void voodoo_ogl_vblank_flush(void) {
 	E_Exit("invalid call to voodoo_ogl_vblank_flush");
 }
 
-void voodoo_ogl_update_dimensions(void) {
-	E_Exit("invalid call to voodoo_ogl_update_dimensions");
-}
-
 void voodoo_ogl_clear(void) {
 	E_Exit("invalid call to voodoo_ogl_clear");
 }
@@ -1866,10 +2076,13 @@ void voodoo_ogl_fastfill(void) {
 }
 
 void voodoo_ogl_clip_window(voodoo_state *v) {
+    (void)v;
 	E_Exit("invalid call to voodoo_ogl_clip_window");
 }
 
 void voodoo_ogl_texture_clear(UINT32 texbase, int TMU) {
+    (void)texbase;
+    (void)TMU;
 	E_Exit("invalid call to voodoo_ogl_texture_clear");
 }
 
@@ -1878,26 +2091,44 @@ void voodoo_ogl_invalidate_paltex(void) {
 }
 
 void voodoo_ogl_draw_pixel(int x, int y, bool has_rgb, bool has_alpha, int r, int g, int b, int a) {
+    (void)has_alpha;
+    (void)has_rgb;
+    (void)x;
+    (void)y;
+    (void)r;
+    (void)g;
+    (void)b;
+    (void)a;
 	E_Exit("invalid call to voodoo_ogl_draw_pixel");
 }
 
-void voodoo_ogl_draw_z(int x, int y, int z1) {
+void voodoo_ogl_draw_z(int x, int y, int z1, int z2) {
+    (void)z1;
+    (void)z2;
+    (void)x;
+    (void)y;
 	E_Exit("invalid call to voodoo_ogl_draw_z");
 }
 
 void voodoo_ogl_draw_pixel_pipeline(int x, int y, int r, int g, int b) {
+    (void)x;
+    (void)y;
+    (void)r;
+    (void)g;
+    (void)b;
 	E_Exit("invalid call to voodoo_ogl_draw_pixel_pipeline");
 }
 
 UINT32 voodoo_ogl_read_pixel(int x, int y) {
+    (void)x;
+    (void)y;
 	E_Exit("invalid call to voodoo_ogl_read_pixel");
-
 	return 0;
 }
 
 void voodoo_ogl_draw_triangle(poly_extra_data *extra) {
+    (void)extra;
 	E_Exit("invalid call to voodoo_ogl_draw_triangle");
 }
-
 
 #endif

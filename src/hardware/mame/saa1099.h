@@ -23,7 +23,7 @@
 //  TYPE DEFINITIONS
 //**************************************************************************
 
-//Container class for int that just initalizes to 0
+//Container class for int that just initializes to 0
 class NullInt {
     int value;
 public:
@@ -57,10 +57,13 @@ public:
 
 //protected:
 	// device-level overrides
-	virtual void device_start();
+	void device_start() override;
 
 	// sound stream update overrides
-	virtual void sound_stream_update(sound_stream &stream, stream_sample_t **inputs, stream_sample_t **outputs, int samples);
+	void sound_stream_update(sound_stream &stream, stream_sample_t **inputs, stream_sample_t **outputs, int samples) override;
+
+	void SaveState( std::ostream& stream );
+	void LoadState( std::istream& stream );
 
 private:
 	struct saa1099_channel

@@ -24,15 +24,15 @@ Revision History:
        sounds, 3 two-operator melody sounds and 5 rhythm sounds (with four operators).
     5. 8 selectable waveforms.
     6. 4-channel sound output.
-    7. YMF262 compabile DAC (YAC512) is available.
-    8. LFO for vibrato and tremolo effedts.
-    9. 2 programable timers.
+    7. YMF262 compatible DAC (YAC512) is available.
+    8. LFO for vibrato and tremolo effects.
+    9. 2 programmable timers.
    10. Shorter register access time compared with YM3812.
    11. 5V single supply silicon gate CMOS process.
    12. 24 Pin SOP Package (YMF262-M), 48 Pin SQFP Package (YMF262-S).
 
 
-differences between OPL2 and OPL3 not documented in Yamaha datahasheets:
+differences between OPL2 and OPL3 not documented in Yamaha datasheets:
 - sinus table is a little different: the negative part is off by one...
 
 - in order to enable selection of four different waveforms on OPL2
@@ -228,9 +228,9 @@ struct OPL3
 	uint32_t  pan[18*4];              /* channels output masks (0xffffffff = enable); 4 masks per one channel */
 	uint32_t  pan_ctrl_value[18];     /* output control values 1 per one channel (1 value contains 4 masks) */
 
-	int32_t chanout[18];
-	int32_t phase_modulation;        /* phase modulation input (SLOT 2) */
-	int32_t phase_modulation2;   /* phase modulation input (SLOT 3 in 4 operator channels) */
+	signed int chanout[18];
+	signed int phase_modulation;        /* phase modulation input (SLOT 2) */
+	signed int phase_modulation2;   /* phase modulation input (SLOT 3 in 4 operator channels) */
 
 	uint32_t  eg_cnt;                 /* global envelope generator counter    */
 	uint32_t  eg_timer;               /* global envelope generator counter works at frequency = chipclock/288 (288=8*36) */
@@ -628,7 +628,7 @@ static int num_lock = 0;
 
 static inline void OPL3_SLOT_CONNECT(OPL3 *chip, OPL3_SLOT *slot) {
 	if (slot->conn_enum == CONN_NULL) {
-		slot->connect = 0;
+		slot->connect = nullptr;
 	} else if (slot->conn_enum >= CONN_CHAN0 && slot->conn_enum < CONN_PHASEMOD) {
 		slot->connect = &chip->chanout[slot->conn_enum];
 	} else if (slot->conn_enum == CONN_PHASEMOD) {
@@ -757,7 +757,7 @@ static inline void advance(OPL3 *chip)
 				{
 					op->volume += eg_inc[op->eg_sel_dr + ((chip->eg_cnt>>op->eg_sh_dr)&7)];
 
-					if ( op->volume >= op->sl )
+					if ( (uint32_t)op->volume >= op->sl )
 						op->state = EG_SUS;
 
 				}
@@ -766,7 +766,7 @@ static inline void advance(OPL3 *chip)
 			case EG_SUS:    /* sustain phase */
 
 				/* this is important behaviour:
-				one can change percusive/non-percussive modes on the fly and
+				one can change percussive/non-percussive modes on the fly and
 				the chip will remain in sustain phase - verified on real YM3812 */
 
 				if(op->eg_type)     /* non-percussive mode */
@@ -1005,7 +1005,7 @@ number   number    BLK/FNUM2 FNUM    Drum  Hat   Drum  Tom  Cymbal
 static inline void chan_calc_rhythm( OPL3 *chip, OPL3_CH *CH, unsigned int noise )
 {
 	OPL3_SLOT *SLOT;
-	int32_t *chanout = chip->chanout;
+	signed int *chanout = chip->chanout;
 	signed int out;
 	unsigned int env;
 
@@ -1337,7 +1337,7 @@ static void OPLCloseTable( void )
 
 
 
-static void OPL3_initalize(OPL3 *chip)
+static void OPL3_initialize(OPL3 *chip)
 {
 	int i;
 
@@ -1385,17 +1385,17 @@ static void OPL3_initalize(OPL3 *chip)
 
 	/* Amplitude modulation: 27 output levels (triangle waveform); 1 level takes one of: 192, 256 or 448 samples */
 	/* One entry from LFO_AM_TABLE lasts for 64 samples */
-	chip->lfo_am_inc = (1.0 / 64.0 ) * (1<<LFO_SH) * chip->freqbase;
+	chip->lfo_am_inc = (uint32_t)((1.0 / 64.0 ) * (1<<LFO_SH) * chip->freqbase);
 
 	/* Vibrato: 8 output levels (triangle waveform); 1 level takes 1024 samples */
-	chip->lfo_pm_inc = (1.0 / 1024.0) * (1<<LFO_SH) * chip->freqbase;
+	chip->lfo_pm_inc = (uint32_t)((1.0 / 1024.0) * (1<<LFO_SH) * chip->freqbase);
 
 	/*logerror ("chip->lfo_am_inc = %8x ; chip->lfo_pm_inc = %8x\n", chip->lfo_am_inc, chip->lfo_pm_inc);*/
 
 	/* Noise generator: a step takes 1 sample */
-	chip->noise_f = (1.0 / 1.0) * (1<<FREQ_SH) * chip->freqbase;
+	chip->noise_f = (uint32_t)((1.0 / 1.0) * (1<<FREQ_SH) * chip->freqbase);
 
-	chip->eg_timer_add  = (1<<EG_SH)  * chip->freqbase;
+	chip->eg_timer_add = (uint32_t)((1<<EG_SH)  * chip->freqbase);
 	chip->eg_timer_overflow = ( 1 ) * (1<<EG_SH);
 	/*logerror("YMF262init eg_timer_add=%8x eg_timer_overflow=%8x\n", chip->eg_timer_add, chip->eg_timer_overflow);*/
 
@@ -1637,6 +1637,7 @@ static inline void set_sl_rr(OPL3 *chip,int slot,int v)
 
 static void update_channels(OPL3 *chip, OPL3_CH *CH)
 {
+    (void)chip;
 	/* update channel passed as a parameter and a channel at CH+=3; */
 	if (CH->extended)
 	{   /* we've just switched to combined 4 operator mode */
@@ -1974,7 +1975,7 @@ static void OPL3WriteReg(OPL3 *chip, int r, int v)
 			}
 		}
 		/* update */
-		if(CH->block_fnum != block_fnum)
+		if(CH->block_fnum != (unsigned int)block_fnum)
 		{
 			uint8_t block  = block_fnum >> 10;
 
@@ -1986,7 +1987,7 @@ static void OPL3WriteReg(OPL3 *chip, int r, int v)
 			/* BLK 2,1,0 bits -> bits 3,2,1 of kcode */
 			CH->kcode    = (CH->block_fnum&0x1c00)>>9;
 
-			/* the info below is actually opposite to what is stated in the Manuals (verifed on real YMF262) */
+			/* the info below is actually opposite to what is stated in the Manuals (verified on real YMF262) */
 			/* if notesel == 0 -> lsb of kcode is bit 10 (MSB) of fnum  */
 			/* if notesel == 1 -> lsb of kcode is bit 9 (MSB-1) of fnum */
 			if (chip->nts&0x40)
@@ -2283,6 +2284,7 @@ static void OPL3WriteReg(OPL3 *chip, int r, int v)
 /* lock/unlock for common table */
 static int OPL3_LockTable(device_t *device)
 {
+    (void)device;
 	num_lock++;
 	if(num_lock>1) return 0;
 
@@ -2327,10 +2329,10 @@ static void OPL3ResetChip(OPL3 *chip)
 //FIX IT  registers 101, 104 and 105
 
 
-//FIX IT (dont change CH.D, CH.C, CH.B and CH.A in C0-C8 registers)
+//FIX IT (don't change CH.D, CH.C, CH.B and CH.A in C0-C8 registers)
 	for(c = 0xff ; c >= 0x20 ; c-- )
 		OPL3WriteReg(chip,c,0);
-//FIX IT (dont change CH.D, CH.C, CH.B and CH.A in C0-C8 registers)
+//FIX IT (don't change CH.D, CH.C, CH.B and CH.A in C0-C8 registers)
 	for(c = 0x1ff ; c >= 0x120 ; c-- )
 		OPL3WriteReg(chip,c,0);
 
@@ -2355,7 +2357,7 @@ static OPL3 *OPL3Create(device_t *device, int clock, int rate, int type)
 {
 	OPL3 *chip;
 
-	if (OPL3_LockTable(device) == -1) return 0;
+	if (OPL3_LockTable(device) == -1) return nullptr;
 
 	/* allocate memory block */
 	chip = auto_alloc_clear(device->machine(), OPL3 );
@@ -2366,7 +2368,7 @@ static OPL3 *OPL3Create(device_t *device, int clock, int rate, int type)
 	chip->rate  = rate;
 
 	/* init global tables */
-	OPL3_initalize(chip);
+	OPL3_initialize(chip);
 
 	/* reset chip */
 	OPL3ResetChip(chip);
@@ -2377,7 +2379,7 @@ static OPL3 *OPL3Create(device_t *device, int clock, int rate, int type)
 static void OPL3Destroy(OPL3 *chip)
 {
 	OPL3_UnLockTable();
-	auto_free(chip->device->machine(), chip);
+    free(chip);
 }
 
 
@@ -2524,6 +2526,9 @@ static void OPL3_save_state(OPL3 *chip, device_t *device) {
 	device->save_item(NAME(chip->address));
 	device->save_item(NAME(chip->status));
 	device->save_item(NAME(chip->statusmask));
+#else
+    (void)chip;
+    (void)device;
 #endif
 }
 
@@ -2589,6 +2594,129 @@ void ymf262_set_update_handler(void *chip, OPL3_UPDATEHANDLER UpdateHandler, dev
 	reinterpret_cast<OPL3 *>(chip)->SetUpdateHandler(UpdateHandler, device);
 }
 
+void SaveState_Channel(OPL3_CH *channel, std::ostream& stream) {
+    WRITE_POD( &channel->block_fnum, channel->block_fnum );
+    WRITE_POD( &channel->fc, channel->fc );
+    WRITE_POD( &channel->ksl_base, channel->ksl_base );
+    WRITE_POD( &channel->kcode, channel->kcode );
+    WRITE_POD( &channel->extended, channel->extended );
+}
+
+void LoadState_Channel(OPL3_CH *channel, std::istream& stream) {
+    READ_POD( &channel->block_fnum, channel->block_fnum );
+    READ_POD( &channel->fc, channel->fc );
+    READ_POD( &channel->ksl_base, channel->ksl_base );
+    READ_POD( &channel->kcode, channel->kcode );
+    READ_POD( &channel->extended, channel->extended );
+}
+
+void SaveState_Slot(OPL3_SLOT *slot, std::ostream& stream) {
+    WRITE_POD( &slot->ar, slot->ar );
+    WRITE_POD( &slot->dr, slot->dr );
+    WRITE_POD( &slot->rr, slot->rr );
+    WRITE_POD( &slot->KSR, slot->KSR );
+    WRITE_POD( &slot->ksl, slot->ksl );
+    WRITE_POD( &slot->ksr, slot->ksr );
+    WRITE_POD( &slot->mul, slot->mul );
+
+    WRITE_POD( &slot->Cnt, slot->Cnt );
+    WRITE_POD( &slot->Incr, slot->Incr );
+    WRITE_POD( &slot->FB, slot->FB );
+    WRITE_POD( &slot->conn_enum, slot->conn_enum );
+    WRITE_POD( &slot->op1_out, slot->op1_out );
+    WRITE_POD( &slot->CON, slot->CON );
+
+    WRITE_POD( &slot->eg_type, slot->eg_type );
+    WRITE_POD( &slot->state, slot->state );
+    WRITE_POD( &slot->TL, slot->TL );
+    WRITE_POD( &slot->TLL, slot->TLL );
+    WRITE_POD( &slot->volume, slot->volume );
+    WRITE_POD( &slot->sl, slot->sl );
+
+    WRITE_POD( &slot->eg_m_ar, slot->eg_m_ar );
+    WRITE_POD( &slot->eg_sh_ar, slot->eg_sh_ar );
+    WRITE_POD( &slot->eg_sel_ar, slot->eg_sel_ar );
+    WRITE_POD( &slot->eg_m_dr, slot->eg_m_dr );
+    WRITE_POD( &slot->eg_sh_dr, slot->eg_sh_dr );
+    WRITE_POD( &slot->eg_sel_dr, slot->eg_sel_dr );
+    WRITE_POD( &slot->eg_m_rr, slot->eg_m_rr );
+    WRITE_POD( &slot->eg_sh_rr, slot->eg_sh_rr );
+    WRITE_POD( &slot->eg_sel_rr, slot->eg_sel_rr );
+
+    WRITE_POD( &slot->key, slot->key );
+
+    WRITE_POD( &slot->AMmask, slot->AMmask );
+    WRITE_POD( &slot->vib, slot->vib );
+
+    WRITE_POD( &slot->waveform_number, slot->waveform_number );
+    WRITE_POD( &slot->wavetable, slot->wavetable );
+}
+
+void LoadState_Slot(OPL3_SLOT *slot, std::istream& stream) {
+    READ_POD( &slot->ar, slot->ar );
+    READ_POD( &slot->dr, slot->dr );
+    READ_POD( &slot->rr, slot->rr );
+    READ_POD( &slot->KSR, slot->KSR );
+    READ_POD( &slot->ksl, slot->ksl );
+    READ_POD( &slot->ksr, slot->ksr );
+    READ_POD( &slot->mul, slot->mul );
+
+    READ_POD( &slot->Cnt, slot->Cnt );
+    READ_POD( &slot->Incr, slot->Incr );
+    READ_POD( &slot->FB, slot->FB );
+    READ_POD( &slot->conn_enum, slot->conn_enum );
+    READ_POD( &slot->op1_out, slot->op1_out );
+    READ_POD( &slot->CON, slot->CON );
+
+    READ_POD( &slot->eg_type, slot->eg_type );
+    READ_POD( &slot->state, slot->state );
+    READ_POD( &slot->TL, slot->TL );
+    READ_POD( &slot->TLL, slot->TLL );
+    READ_POD( &slot->volume, slot->volume );
+    READ_POD( &slot->sl, slot->sl );
+
+    READ_POD( &slot->eg_m_ar, slot->eg_m_ar );
+    READ_POD( &slot->eg_sh_ar, slot->eg_sh_ar );
+    READ_POD( &slot->eg_sel_ar, slot->eg_sel_ar );
+    READ_POD( &slot->eg_m_dr, slot->eg_m_dr );
+    READ_POD( &slot->eg_sh_dr, slot->eg_sh_dr );
+    READ_POD( &slot->eg_sel_dr, slot->eg_sel_dr );
+    READ_POD( &slot->eg_m_rr, slot->eg_m_rr );
+    READ_POD( &slot->eg_sh_rr, slot->eg_sh_rr );
+    READ_POD( &slot->eg_sel_rr, slot->eg_sel_rr );
+
+    READ_POD( &slot->key, slot->key );
+
+    READ_POD( &slot->AMmask, slot->AMmask );
+    READ_POD( &slot->vib, slot->vib );
+
+    READ_POD( &slot->waveform_number, slot->waveform_number );
+    READ_POD( &slot->wavetable, slot->wavetable );
+}
+
+void YMF_SaveState( void *chip, std::ostream& stream ) {
+    for (int ch=0; ch<18; ch++) {
+        OPL3_CH *channel = &((OPL3 *)chip)->P_CH[ch];
+
+        SaveState_Channel(channel, stream);
+
+        for (int sl=0; sl<2; sl++) {
+            SaveState_Slot(&channel->SLOT[sl], stream);
+        }
+    }
+}
+
+void YMF_LoadState( void *chip, std::istream& stream ) {
+    for (int ch=0; ch<18; ch++) {
+        OPL3_CH *channel = &((OPL3 *)chip)->P_CH[ch];
+
+        LoadState_Channel(channel, stream);
+
+        for (int sl=0; sl<2; sl++) {
+            LoadState_Slot(&channel->SLOT[sl], stream);
+        }
+    }
+}
 
 /*
 ** Generate samples for one of the YMF262's
@@ -2601,7 +2729,7 @@ void ymf262_update_one(void *_chip, OPL3SAMPLE **buffers, int length)
 {
 	int i;
 	OPL3        *chip  = (OPL3 *)_chip;
-	int32_t *chanout = chip->chanout;
+	signed int *chanout = chip->chanout;
 	uint8_t       rhythm = chip->rhythm&0x20;
 
 	OPL3SAMPLE  *ch_a = buffers[0];

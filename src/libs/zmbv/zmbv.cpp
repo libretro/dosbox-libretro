@@ -16,11 +16,17 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
+#include "config.h"
+
+#if (C_SSHOT)
+
 #include <zlib.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <math.h>
+#include <png.h>
 
 #include "zmbv.h"
 
@@ -121,9 +127,9 @@ bool VideoCodec::SetupBuffers(zmbv_format_t _format, int blockwidth, int blockhe
 		}
 	}
 
-	memset(buf1,0,bufsize);
-	memset(buf2,0,bufsize);
-	memset(work,0,bufsize);
+	memset(buf1,0,(unsigned int)bufsize);
+	memset(buf2,0,(unsigned int)bufsize);
+	memset(work,0,(unsigned int)bufsize);
 	oldframe=buf1;
 	newframe=buf2;
 	format = _format;
@@ -153,8 +159,7 @@ INLINE int VideoCodec::PossibleBlock(int vx,int vy,FrameBlock * block) {
 	P * pnew=((P*)newframe)+block->start;;	
 	for (int y=0;y<block->dy;y+=4) {
 		for (int x=0;x<block->dx;x+=4) {
-			int test=pold[x]-pnew[x];
-			test |= -test;
+			int test=0-(int)((pold[x]-pnew[x])&0x00ffffffu);
 			ret-=(test>>31);
 		}
 		pold+=pitch*4;
@@ -170,8 +175,7 @@ INLINE int VideoCodec::CompareBlock(int vx,int vy,FrameBlock * block) {
 	P * pnew=((P*)newframe)+block->start;;	
 	for (int y=0;y<block->dy;y++) {
 		for (int x=0;x<block->dx;x++) {
-			int test=pold[x]-pnew[x];
-			test |= -test;
+			int test=0-(int)((pold[x]-pnew[x])&0x00ffffffu);
 			ret-=(test>>31);
 		}
 		pold+=pitch;
@@ -187,7 +191,7 @@ INLINE void VideoCodec::AddXorBlock(int vx,int vy,FrameBlock * block) {
 	for (int y=0;y<block->dy;y++) {
 		for (int x=0;x<block->dx;x++) {
 			*((P*)&work[workUsed])=pnew[x] ^ pold[x];
-			workUsed+=sizeof(P);
+			workUsed+=(int)sizeof(P);
 		}
 		pold+=pitch;
 		pnew+=pitch;
@@ -196,13 +200,13 @@ INLINE void VideoCodec::AddXorBlock(int vx,int vy,FrameBlock * block) {
 
 template<class P>
 void VideoCodec::AddXorFrame(void) {
-	int written=0;
-	int lastvector=0;
+//	int written=0;
+//	int lastvector=0;
 	signed char * vectors=(signed char*)&work[workUsed];
 	/* Align the following xor data on 4 byte boundary*/
 	workUsed=(workUsed + blockcount*2 +3) & ~3;
-	int totalx=0;
-	int totaly=0;
+//	int totalx=0;
+//	int totaly=0;
 	for (int b=0;b<blockcount;b++) {
 		FrameBlock * block=&blocks[b];
 		int bestvx = 0;
@@ -286,7 +290,7 @@ bool VideoCodec::PrepareCompressFrame(int flags,  zmbv_format_t _format, char * 
 		header->format = format;
 		header->blockwidth = 16;
 		header->blockheight = 16;
-		compress.writeDone += sizeof(KeyframeHeader);
+		compress.writeDone += (int)sizeof(KeyframeHeader);
 		/* Copy the new frame directly over */
 		if (palsize) {
 			if (pal)
@@ -295,34 +299,34 @@ bool VideoCodec::PrepareCompressFrame(int flags,  zmbv_format_t _format, char * 
 				memset(&palette,0, sizeof(palette));
 			/* keyframes get the full palette */
 			for (i=0;i<palsize;i++) {
-				work[workUsed++] = palette[i*4+0];
-				work[workUsed++] = palette[i*4+1];
-				work[workUsed++] = palette[i*4+2];
+				work[workUsed++] = (unsigned char)palette[i*4+0];
+				work[workUsed++] = (unsigned char)palette[i*4+1];
+				work[workUsed++] = (unsigned char)palette[i*4+2];
 			}
 		}
 		/* Restart deflate */
 		deflateReset(&zstream);
 	} else {
-		if (palsize && pal && memcmp(pal, palette, palsize * 4)) {
+		if (palsize && pal && memcmp(pal, palette, (unsigned int)palsize * 4u)) {
 			*firstByte |= Mask_DeltaPalette;
 			for(i=0;i<palsize;i++) {
-				work[workUsed++]=palette[i*4+0] ^ pal[i*4+0];
-				work[workUsed++]=palette[i*4+1] ^ pal[i*4+1];
-				work[workUsed++]=palette[i*4+2] ^ pal[i*4+2];
+				work[workUsed++]=(unsigned char)palette[i*4+0] ^ (unsigned char)pal[i*4+0];
+				work[workUsed++]=(unsigned char)palette[i*4+1] ^ (unsigned char)pal[i*4+1];
+				work[workUsed++]=(unsigned char)palette[i*4+2] ^ (unsigned char)pal[i*4+2];
 			}
-			memcpy(&palette,pal, palsize * 4);
+			memcpy(&palette,pal, (unsigned int)palsize * 4u);
 		}
 	}
 	return true;
 }
 
-void VideoCodec::CompressLines(int lineCount, const void *lineData[]) {
+void VideoCodec::CompressLines(int lineCount, void *lineData[]) {
 	int linePitch = pitch * pixelsize;
 	int lineWidth = width * pixelsize;
 	int i = 0;
 	unsigned char *destStart = newframe + pixelsize*(MAX_VECTOR+(compress.linesDone+MAX_VECTOR)*pitch);
 	while ( i < lineCount && (compress.linesDone < height)) {
-		memcpy(destStart, lineData[i],  lineWidth );
+		memcpy(destStart, lineData[i], (size_t)lineWidth );
 		destStart += linePitch;
 		i++;compress.linesDone++;
 	}
@@ -335,7 +339,7 @@ int VideoCodec::FinishCompressFrame( void ) {
 		/* Add the full frame data */
 		unsigned char * readFrame = newframe + pixelsize*(MAX_VECTOR+MAX_VECTOR*pitch);	
 		for (i=0;i<height;i++) {
-			memcpy(&work[workUsed], readFrame, width*pixelsize);
+			memcpy(&work[workUsed], readFrame, (unsigned int)width * (unsigned int)pixelsize);
 			readFrame += pitch*pixelsize;
 			workUsed += width*pixelsize;
 		}
@@ -343,27 +347,29 @@ int VideoCodec::FinishCompressFrame( void ) {
 		/* Add the delta frame data */
 		switch (format) {
 		case ZMBV_FORMAT_8BPP:
-			AddXorFrame<char>();
+			AddXorFrame<uint8_t>();
 			break;
 		case ZMBV_FORMAT_15BPP:
 		case ZMBV_FORMAT_16BPP:
-			AddXorFrame<short>();
+			AddXorFrame<uint16_t>();
 			break;
 		case ZMBV_FORMAT_32BPP:
-			AddXorFrame<int>();
+			AddXorFrame<uint32_t>();
+			break;
+		default:
 			break;
 		}
 	}
 	/* Create the actual frame with compression */
 	zstream.next_in = (Bytef *)work;
-	zstream.avail_in = workUsed;
+	zstream.avail_in = (unsigned int)workUsed;
 	zstream.total_in = 0;
 
 	zstream.next_out = (Bytef *)(compress.writeBuf + compress.writeDone);
-	zstream.avail_out = compress.writeSize - compress.writeDone;
+	zstream.avail_out = (unsigned int)compress.writeSize - (unsigned int)compress.writeDone;
 	zstream.total_out = 0;
-	int res = deflate(&zstream, Z_SYNC_FLUSH);
-	return compress.writeDone + zstream.total_out;
+	deflate(&zstream, Z_SYNC_FLUSH);
+	return (int)compress.writeDone + (int)zstream.total_out;
 }
 
 template<class P>
@@ -373,7 +379,7 @@ INLINE void VideoCodec::UnXorBlock(int vx,int vy,FrameBlock * block) {
 	for (int y=0;y<block->dy;y++) {
 		for (int x=0;x<block->dx;x++) {
 			pnew[x]=pold[x]^*((P*)&work[workPos]);
-			workPos+=sizeof(P);
+			workPos+=(int)sizeof(P);
 		}
 		pold+=pitch;
 		pnew+=pitch;
@@ -416,7 +422,7 @@ bool VideoCodec::DecompressFrame(void * framedata, int size) {
 		return false;
 	if (tag & Mask_KeyFrame) {
 		KeyframeHeader * header = (KeyframeHeader *)data;
-		size -= sizeof(KeyframeHeader);data += sizeof(KeyframeHeader);
+		size -= (int)sizeof(KeyframeHeader);data += sizeof(KeyframeHeader);
 		if (size<=0)
             return false;
 		if (header->low_version != DBZV_VERSION_LOW || header->high_version != DBZV_VERSION_HIGH) 
@@ -426,28 +432,28 @@ bool VideoCodec::DecompressFrame(void * framedata, int size) {
 		inflateReset(&zstream);
 	} 
 	zstream.next_in = (Bytef *)data;
-	zstream.avail_in = size;
+	zstream.avail_in = (unsigned int)size;
 	zstream.total_in = 0;
 
 	zstream.next_out = (Bytef *)work;
-	zstream.avail_out = bufsize;
+	zstream.avail_out = (unsigned int)bufsize;
 	zstream.total_out = 0;
-	int res = inflate(&zstream, Z_FINISH);
-	workUsed= zstream.total_out;
+	inflate(&zstream, Z_FINISH);
+	workUsed= (int)zstream.total_out;
 	workPos = 0;
 	if (tag & Mask_KeyFrame) {
 		if (palsize) {
 			for (i=0;i<palsize;i++) {
-				palette[i*4+0] = work[workPos++];
-				palette[i*4+1] = work[workPos++];
-				palette[i*4+2] = work[workPos++];
+				palette[i*4+0] = (char)work[workPos++];
+				palette[i*4+1] = (char)work[workPos++];
+				palette[i*4+2] = (char)work[workPos++];
 			}
 		}
 		newframe = buf1;
 		oldframe = buf2;
 		unsigned char * writeframe = newframe + pixelsize*(MAX_VECTOR+MAX_VECTOR*pitch);	
 		for (i=0;i<height;i++) {
-			memcpy(writeframe,&work[workPos],width*pixelsize);
+			memcpy(writeframe,&work[workPos],(unsigned int)width*(unsigned int)pixelsize);
 			writeframe+=pitch*pixelsize;
 			workPos+=width*pixelsize;
 		}
@@ -457,21 +463,23 @@ bool VideoCodec::DecompressFrame(void * framedata, int size) {
 		newframe = data;
 		if (tag & Mask_DeltaPalette) {
 			for (i=0;i<palsize;i++) {
-				palette[i*4+0] ^= work[workPos++];
-				palette[i*4+1] ^= work[workPos++];
-				palette[i*4+2] ^= work[workPos++];
+				palette[i*4+0] ^= (unsigned char)work[workPos++];
+				palette[i*4+1] ^= (unsigned char)work[workPos++];
+				palette[i*4+2] ^= (unsigned char)work[workPos++];
 			}
 		}
 		switch (format) {
 		case ZMBV_FORMAT_8BPP:
-			UnXorFrame<char>();
+			UnXorFrame<uint8_t>();
 			break;
 		case ZMBV_FORMAT_15BPP:
 		case ZMBV_FORMAT_16BPP:
-			UnXorFrame<short>();
+			UnXorFrame<uint16_t>();
 			break;
 		case ZMBV_FORMAT_32BPP:
-			UnXorFrame<int>();
+			UnXorFrame<uint32_t>();
+			break;
+		default:
 			break;
 		}
 	}
@@ -482,41 +490,43 @@ void VideoCodec::Output_UpsideDown_24(void *output) {
 	int i;
 	unsigned char *r;
 	unsigned char *w = (unsigned char *)output;
-	int pad = width & 3;
+	unsigned int pad = width & 3;
 
 	for (i=height-1;i>=0;i--) {
 		r = newframe + pixelsize*(MAX_VECTOR+(i+MAX_VECTOR)*pitch);
 		switch (format) {
 		case ZMBV_FORMAT_8BPP:
-			for (int j=0;j<width;j++) {
-				int c=r[j];
-				*w++=palette[c*4+2];
-				*w++=palette[c*4+1];
-				*w++=palette[c*4+0];
+			for (unsigned int j=0;(int)j<width;j++) {
+				unsigned int c=r[j];
+				*w++=(unsigned char)palette[c*4u+2u];
+				*w++=(unsigned char)palette[c*4u+1u];
+				*w++=(unsigned char)palette[c*4u+0u];
 			}
 			break;
 		case ZMBV_FORMAT_15BPP:
-			for (int j=0;j<width;j++) {
-				unsigned short c = *(unsigned short *)&r[j*2];
-				*w++ = (unsigned char)(((c & 0x001f) * 0x21) >>  2);
-				*w++ = (unsigned char)(((c & 0x03e0) * 0x21) >>  7);
-				*w++ = (unsigned char)(((c & 0x7c00) * 0x21) >> 12);
+			for (unsigned int j=0;(int)j<width;j++) {
+				unsigned short c = *(unsigned short *)&r[j*2u];
+				*w++ = (unsigned char)(((c & 0x001fu) * 0x21u) >>  2u);
+				*w++ = (unsigned char)(((c & 0x03e0u) * 0x21u) >>  7u);
+				*w++ = (unsigned char)(((c & 0x7c00u) * 0x21u) >> 12u);
 			}
 			break;
 		case ZMBV_FORMAT_16BPP:
-			for (int j=0;j<width;j++) {
-				unsigned short c = *(unsigned short *)&r[j*2];
-				*w++ = (unsigned char)(((c & 0x001f) * 0x21) >>  2);
-				*w++ = (unsigned char)(((c & 0x07e0) * 0x41) >>  9);
-				*w++ = (unsigned char)(((c & 0xf800) * 0x21) >> 13);
+			for (unsigned int j=0;(int)j<width;j++) {
+				unsigned short c = *(unsigned short *)&r[j*2u];
+				*w++ = (unsigned char)(((c & 0x001fu) * 0x21u) >>  2u);
+				*w++ = (unsigned char)(((c & 0x07e0u) * 0x41u) >>  9u);
+				*w++ = (unsigned char)(((c & 0xf800u) * 0x21u) >> 13u);
 			}
 			break;
 		case ZMBV_FORMAT_32BPP:
-			for (int j=0;j<width;j++) {
-				*w++ = r[j*4+0];
-				*w++ = r[j*4+1];
-				*w++ = r[j*4+2];
+			for (unsigned int j=0;(int)j<width;j++) {
+				*w++ = r[j*4u+0u];
+				*w++ = r[j*4u+1u];
+				*w++ = r[j*4u+2u];
 			}
+			break;
+		default:
 			break;
 		}
 
@@ -526,22 +536,32 @@ void VideoCodec::Output_UpsideDown_24(void *output) {
 }
 
 void VideoCodec::FreeBuffers(void) {
-	delete[] blocks;blocks=NULL;
-	delete[] buf1;buf1=NULL;
-	delete[] buf2;buf2=NULL;
-	delete[] work;work=NULL;
+	if (blocks) {
+		delete[] blocks;
+		blocks = nullptr;
+	}
+	if (buf1) {
+		delete[] buf1;
+		buf1 = nullptr;
+	}
+	if (buf2) {
+		delete[] buf2;
+		buf2 = nullptr;
+	}
+	if (work) {
+		delete[] work;
+		work = nullptr;
+	}
 }
 
 
 VideoCodec::VideoCodec() {
 	CreateVectorTable();
-	blocks = 0;
-	buf1 = 0;
-	buf2 = 0;
-	work = 0;
+	blocks = nullptr;
+	buf1 = nullptr;
+	buf2 = nullptr;
+	work = nullptr;
 	memset( &zstream, 0, sizeof(zstream));
 }
 
-VideoCodec::~VideoCodec() {
-	FreeBuffers();
-}
+#endif //(C_SSHOT)

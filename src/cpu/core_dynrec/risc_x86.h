@@ -21,13 +21,16 @@
 // some configuring defines that specify the capabilities of this architecture
 // or aspects of the recompiling
 
-// protect FC_ADDR over function calls if necessaray
+// protect FC_ADDR over function calls if necessary
 // #define DRC_PROTECT_ADDR_REG
 
 // try to use non-flags generating functions if possible
 #define DRC_FLAGS_INVALIDATION
 // try to replace _simple functions by code
 #define DRC_FLAGS_INVALIDATION_DCODE
+
+// type with the same size as a pointer
+#define DRC_PTR_SIZE_IM uint32_t
 
 // calling convention modifier
 #if defined (WIN32)
@@ -91,19 +94,19 @@ static void gen_mov_regs(HostReg reg_dst,HostReg reg_src) {
 static void gen_mov_word_to_reg(HostReg dest_reg,void* data,bool dword) {
 	if (!dword) cache_addb(0x66);
 	cache_addw(0x058b+(dest_reg<<11));	// mov reg,[data]
-	cache_addd((Bit32u)data);
+	cache_addd((uint32_t)data);
 }
 
 // move a 16bit constant value into dest_reg
 // the upper 16bit of the destination register may be destroyed
-static void gen_mov_word_to_reg_imm(HostReg dest_reg,Bit16u imm) {
+static void gen_mov_word_to_reg_imm(HostReg dest_reg,uint16_t imm) {
 	cache_addb(0x66);
 	cache_addb(0xb8+dest_reg);			// mov reg,imm
 	cache_addw(imm);
 }
 
 // move a 32bit constant value into dest_reg
-static void gen_mov_dword_to_reg_imm(HostReg dest_reg,Bit32u imm) {
+static void gen_mov_dword_to_reg_imm(HostReg dest_reg,uint32_t imm) {
 	cache_addb(0xb8+dest_reg);			// mov reg,imm
 	cache_addd(imm);
 }
@@ -112,7 +115,7 @@ static void gen_mov_dword_to_reg_imm(HostReg dest_reg,Bit32u imm) {
 static void gen_mov_word_from_reg(HostReg src_reg,void* dest,bool dword) {
 	if (!dword) cache_addb(0x66);
 	cache_addw(0x0589+(src_reg<<11));	// mov [data],reg
-	cache_addd((Bit32u)dest);
+	cache_addd((uint32_t)dest);
 }
 
 // move an 8bit value from memory into dest_reg
@@ -121,7 +124,7 @@ static void gen_mov_word_from_reg(HostReg src_reg,void* dest,bool dword) {
 // registers might not be directly byte-accessible on some architectures
 static void gen_mov_byte_to_reg_low(HostReg dest_reg,void* data) {
 	cache_addw(0x058a+(dest_reg<<11));	// mov reg,[data]
-	cache_addd((Bit32u)data);
+	cache_addd((uint32_t)data);
 }
 
 // move an 8bit value from memory into dest_reg
@@ -131,14 +134,14 @@ static void gen_mov_byte_to_reg_low(HostReg dest_reg,void* data) {
 static void gen_mov_byte_to_reg_low_canuseword(HostReg dest_reg,void* data) {
 	cache_addb(0x66);
 	cache_addw(0x058b+(dest_reg<<11));	// mov reg,[data]
-	cache_addd((Bit32u)data);
+	cache_addd((uint32_t)data);
 }
 
 // move an 8bit constant value into dest_reg
 // the upper 24bit of the destination register can be destroyed
 // this function does not use FC_OP1/FC_OP2 as dest_reg as these
 // registers might not be directly byte-accessible on some architectures
-static void gen_mov_byte_to_reg_low_imm(HostReg dest_reg,Bit8u imm) {
+static void gen_mov_byte_to_reg_low_imm(HostReg dest_reg,uint8_t imm) {
 	cache_addb(0xb0+dest_reg);			// mov reg,imm
 	cache_addb(imm);
 }
@@ -147,7 +150,7 @@ static void gen_mov_byte_to_reg_low_imm(HostReg dest_reg,Bit8u imm) {
 // the upper 24bit of the destination register can be destroyed
 // this function can use FC_OP1/FC_OP2 as dest_reg which are
 // not directly byte-accessible on some architectures
-static void gen_mov_byte_to_reg_low_imm_canuseword(HostReg dest_reg,Bit8u imm) {
+static void gen_mov_byte_to_reg_low_imm_canuseword(HostReg dest_reg,uint8_t imm) {
 	cache_addb(0x66);
 	cache_addb(0xb8+dest_reg);			// mov reg,imm
 	cache_addw(imm);
@@ -156,7 +159,7 @@ static void gen_mov_byte_to_reg_low_imm_canuseword(HostReg dest_reg,Bit8u imm) {
 // move the lowest 8bit of a register into memory
 static void gen_mov_byte_from_reg_low(HostReg src_reg,void* dest) {
 	cache_addw(0x0588+(src_reg<<11));	// mov [data],reg
-	cache_addd((Bit32u)dest);
+	cache_addd((uint32_t)dest);
 }
 
 
@@ -180,74 +183,79 @@ static void gen_extend_word(bool sign,HostReg reg) {
 // add a 32bit value from memory to a full register
 static void gen_add(HostReg reg,void* op) {
 	cache_addw(0x0503+(reg<<11));		// add reg,[data]
-	cache_addd((Bit32u)op);
+	cache_addd((uint32_t)op);
 }
 
 // add a 32bit constant value to a full register
-static void gen_add_imm(HostReg reg,Bit32u imm) {
+static void gen_add_imm(HostReg reg,uint32_t imm) {
 	cache_addw(0xc081+(reg<<8));		// add reg,imm
 	cache_addd(imm);
 }
 
 // and a 32bit constant value with a full register
-static void gen_and_imm(HostReg reg,Bit32u imm) {
+static void gen_and_imm(HostReg reg,uint32_t imm) {
 	cache_addw(0xe081+(reg<<8));		// and reg,imm
 	cache_addd(imm);
 }
 
+// shift right a register by an 8-bit constant
+static void gen_shr_imm(HostReg reg,uint8_t imm) {
+	cache_addw(0xe8c1+(reg<<8));		// shr reg,imm
+	cache_addb(imm);
+}
 
 
 // move a 32bit constant value into memory
-static void gen_mov_direct_dword(void* dest,Bit32u imm) {
+static void gen_mov_direct_dword(void* dest,uint32_t imm) {
 	cache_addw(0x05c7);					// mov [data],imm
-	cache_addd((Bit32u)dest);
+	cache_addd((uint32_t)dest);
 	cache_addd(imm);
 }
 
 // move an address into memory
-static void INLINE gen_mov_direct_ptr(void* dest,Bitu imm) {
-	gen_mov_direct_dword(dest,(Bit32u)imm);
+static void INLINE gen_mov_direct_ptr(void* dest,DRC_PTR_SIZE_IM imm) {
+	gen_mov_direct_dword(dest,(uint32_t)imm);
 }
 
 
 // add an 8bit constant value to a memory value
-static void gen_add_direct_byte(void* dest,Bit8s imm) {
+static void gen_add_direct_byte(void* dest,int8_t imm) {
 	cache_addw(0x0583);					// add [data],imm
-	cache_addd((Bit32u)dest);
+	cache_addd((uint32_t)dest);
 	cache_addb(imm);
 }
 
 // add a 32bit (dword==true) or 16bit (dword==false) constant value to a memory value
-static void gen_add_direct_word(void* dest,Bit32u imm,bool dword) {
+static void gen_add_direct_word(void* dest,uint32_t imm,bool dword) {
 	if ((imm<128) && dword) {
-		gen_add_direct_byte(dest,(Bit8s)imm);
+		gen_add_direct_byte(dest,(int8_t)imm);
 		return;
 	}
 	if (!dword) cache_addb(0x66);
 	cache_addw(0x0581);					// add [data],imm
-	cache_addd((Bit32u)dest);
-	if (dword) cache_addd((Bit32u)imm);
-	else cache_addw((Bit16u)imm);
+	cache_addd((uint32_t)dest);
+	if (dword) cache_addd((uint32_t)imm);
+	else cache_addw((uint16_t)imm);
 }
 
 // subtract an 8bit constant value from a memory value
-static void gen_sub_direct_byte(void* dest,Bit8s imm) {
+static void gen_sub_direct_byte(void* dest,int8_t imm) {
 	cache_addw(0x2d83);					// sub [data],imm
-	cache_addd((Bit32u)dest);
+	cache_addd((uint32_t)dest);
 	cache_addb(imm);
 }
 
 // subtract a 32bit (dword==true) or 16bit (dword==false) constant value from a memory value
-static void gen_sub_direct_word(void* dest,Bit32u imm,bool dword) {
+static void gen_sub_direct_word(void* dest,uint32_t imm,bool dword) {
 	if ((imm<128) && dword) {
-		gen_sub_direct_byte(dest,(Bit8s)imm);
+		gen_sub_direct_byte(dest,(int8_t)imm);
 		return;
 	}
 	if (!dword) cache_addb(0x66);
 	cache_addw(0x2d81);					// sub [data],imm
-	cache_addd((Bit32u)dest);
-	if (dword) cache_addd((Bit32u)imm);
-	else cache_addw((Bit16u)imm);
+	cache_addd((uint32_t)dest);
+	if (dword) cache_addd((uint32_t)imm);
+	else cache_addw((uint16_t)imm);
 }
 
 
@@ -256,7 +264,7 @@ static void gen_sub_direct_word(void* dest,Bit32u imm,bool dword) {
 // scale_reg is scaled by scale (scale_reg*(2^scale)) and
 // added to dest_reg, then the immediate value is added
 static INLINE void gen_lea(HostReg dest_reg,HostReg scale_reg,Bitu scale,Bits imm) {
-	Bit8u rm_base;
+	uint8_t rm_base;
 	Bitu imm_size;
 	if (!imm) {
 		imm_size=0;	rm_base=0x0;			//no imm
@@ -294,19 +302,19 @@ static INLINE void gen_lea(HostReg dest_reg,Bitu scale,Bits imm) {
 
 
 // generate a call to a parameterless function
-static void INLINE gen_call_function_raw(void * func) {
-	cache_addb(0xe8);
-	cache_addd((Bit32u)func - (Bit32u)cache.pos-4);
+template <typename T> static void INLINE gen_call_function_raw(const T func) {
+    cache_addb(0xe8);
+	cache_addd((uint32_t)func - (uint32_t)cache_rwtox(cache.pos)-4);
 }
 
 // generate a call to a function with paramcount parameters
 // note: the parameters are loaded in the architecture specific way
 // using the gen_load_param_ functions below
-static INLINE const Bit8u* gen_call_function_setup(void * func,Bitu paramcount,bool fastcall=false) {
-	const Bit8u* proc_addr=cache.pos;
+template <typename T> static uint32_t INLINE gen_call_function_setup(const T func,Bitu paramcount,bool fastcall=false) {
+    uint32_t proc_addr=(uint32_t)cache.pos;
 	// Do the actual call to the procedure
 	cache_addb(0xe8);
-	cache_addd((Bit32u)func - (Bit32u)cache.pos-4);
+	cache_addd((uint32_t)func - (uint32_t)cache_rwtox(cache.pos)-4);
 
 	// Restore the params of the stack
 	if (paramcount) {
@@ -319,23 +327,27 @@ static INLINE const Bit8u* gen_call_function_setup(void * func,Bitu paramcount,b
 
 // load an immediate value as param'th function parameter
 static void INLINE gen_load_param_imm(Bitu imm,Bitu param) {
+    (void)param;
 	cache_addb(0x68);			// push immediate
 	cache_addd(imm);
 }
 
 // load an address as param'th function parameter
 static void INLINE gen_load_param_addr(Bitu addr,Bitu param) {
+    (void)param;
 	cache_addb(0x68);			// push immediate (address)
 	cache_addd(addr);
 }
 
 // load a host-register as param'th function parameter
 static void INLINE gen_load_param_reg(Bitu reg,Bitu param) {
+    (void)param;
 	cache_addb(0x50+(reg&7));	// push reg
 }
 
 // load a value from memory as param'th function parameter
 static void INLINE gen_load_param_mem(Bitu mem,Bitu param) {
+    (void)param;
 	cache_addw(0x35ff);			// push []
 	cache_addd(mem);
 }
@@ -360,40 +372,40 @@ static void gen_jmp_ptr(void * ptr,Bits imm=0) {
 
 // short conditional jump (+-127 bytes) if register is zero
 // the destination is set by gen_fill_branch() later
-static const Bit8u* gen_create_branch_on_zero(HostReg reg,bool dword) {
+static uint32_t gen_create_branch_on_zero(HostReg reg,bool dword) {
 	if (!dword) cache_addb(0x66);
 	cache_addb(0x0b);					// or reg,reg
 	cache_addb(0xc0+reg+(reg<<3));
 
 	cache_addw(0x0074);					// jz addr
-	return (cache.pos-1);
+	return ((uint32_t)cache.pos-1);
 }
 
 // short conditional jump (+-127 bytes) if register is nonzero
 // the destination is set by gen_fill_branch() later
-static const Bit8u* gen_create_branch_on_nonzero(HostReg reg,bool dword) {
+static uint32_t gen_create_branch_on_nonzero(HostReg reg,bool dword) {
 	if (!dword) cache_addb(0x66);
 	cache_addb(0x0b);					// or reg,reg
 	cache_addb(0xc0+reg+(reg<<3));
 
 	cache_addw(0x0075);					// jnz addr
-	return (cache.pos-1);
+	return ((uint32_t)cache.pos-1);
 }
 
 // calculate relative offset and fill it into the location pointed to by data
-static void gen_fill_branch(const Bit8u* data) {
+static void gen_fill_branch(DRC_PTR_SIZE_IM data) {
 #if C_DEBUG
-	Bits len=(Bit32u)cache.pos-data;
+	Bits len=(uint32_t)cache.pos-data;
 	if (len<0) len=-len;
 	if (len>126) LOG_MSG("Big jump %d",len);
 #endif
-	cache_addb((Bit8u)(cache.pos-data-1),data);
+	*(uint8_t*)data=(uint8_t)((uint32_t)cache.pos-data-1);
 }
 
 // conditional jump if register is nonzero
 // for isdword==true the 32bit of the register are tested
 // for isdword==false the lowest 8bit of the register are tested
-static const Bit8u* gen_create_branch_long_nonzero(HostReg reg,bool isdword) {
+static uint32_t gen_create_branch_long_nonzero(HostReg reg,bool isdword) {
 	// isdword: cmp reg32,0
 	// not isdword: cmp reg8,0
 	cache_addb(0x0a+(isdword?1:0));				// or reg,reg
@@ -401,22 +413,22 @@ static const Bit8u* gen_create_branch_long_nonzero(HostReg reg,bool isdword) {
 
 	cache_addw(0x850f);		// jnz
 	cache_addd(0);
-	return (cache.pos-4);
+	return ((uint32_t)cache.pos-4);
 }
 
 // compare 32bit-register against zero and jump if value less/equal than zero
-static const Bit8u* gen_create_branch_long_leqzero(HostReg reg) {
+static uint32_t gen_create_branch_long_leqzero(HostReg reg) {
 	cache_addw(0xf883+(reg<<8));
 	cache_addb(0x00);		// cmp reg,0
 
 	cache_addw(0x8e0f);		// jle
 	cache_addd(0);
-	return (cache.pos-4);
+	return ((uint32_t)cache.pos-4);
 }
 
 // calculate long relative offset and fill it into the location pointed to by data
-static void gen_fill_branch_long(const Bit8u* data) {
-	cache_addd((Bit32u)(cache.pos-data-4),data);
+static void gen_fill_branch_long(uint32_t data) {
+	*(uint32_t*)data=((uint32_t)cache.pos-data-4);
 }
 
 
@@ -437,39 +449,39 @@ static void gen_return_function(void) {
 #ifdef DRC_FLAGS_INVALIDATION
 // called when a call to a function can be replaced by a
 // call to a simpler function
-static void gen_fill_function_ptr(const Bit8u * pos,void* fct_ptr,Bitu flags_type) {
+static void gen_fill_function_ptr(uint8_t * pos,void* fct_ptr,Bitu flags_type) {
 #ifdef DRC_FLAGS_INVALIDATION_DCODE
 	// try to avoid function calls but rather directly fill in code
 	switch (flags_type) {
 		case t_ADDb:
 		case t_ADDw:
 		case t_ADDd:
-			cache_addd(0xc203c18b,pos); // mov eax,ecx; add eax,edx
-			cache_addb(0x90,pos+4);
+			*(uint32_t*)pos=0xc203c18b;	// mov eax,ecx; add eax,edx
+			*(pos+4)=0x90;
 			break;
 		case t_ORb:
 		case t_ORw:
 		case t_ORd:
-			cache_addd(0xc20bc18b,pos); // mov eax,ecx; or eax,edx
-			cache_addb(0x90,pos+4);
+			*(uint32_t*)pos=0xc20bc18b;	// mov eax,ecx; or eax,edx
+			*(pos+4)=0x90;
 			break;
 		case t_ANDb:
 		case t_ANDw:
 		case t_ANDd:
-			cache_addd(0xc223c18b,pos); // mov eax,ecx; and eax,edx
-			cache_addb(0x90,pos+4);
+			*(uint32_t*)pos=0xc223c18b;	// mov eax,ecx; and eax,edx
+			*(pos+4)=0x90;
 			break;
 		case t_SUBb:
 		case t_SUBw:
 		case t_SUBd:
-			cache_addd(0xc22bc18b,pos); // mov eax,ecx; sub eax,edx
-			cache_addb(0x90,pos+4);
+			*(uint32_t*)pos=0xc22bc18b;	// mov eax,ecx; sub eax,edx
+			*(pos+4)=0x90;
 			break;
 		case t_XORb:
 		case t_XORw:
 		case t_XORd:
-			cache_addd(0xc233c18b,pos); // mov eax,ecx; xor eax,edx
-			cache_addb(0x90,pos+4);
+			*(uint32_t*)pos=0xc233c18b;	// mov eax,ecx; xor eax,edx
+			*(pos+4)=0x90;
 			break;
 		case t_CMPb:
 		case t_CMPw:
@@ -477,36 +489,37 @@ static void gen_fill_function_ptr(const Bit8u * pos,void* fct_ptr,Bitu flags_typ
 		case t_TESTb:
 		case t_TESTw:
 		case t_TESTd:
-			cache_addw(0x03eb,pos); // skip
+			*(uint32_t*)pos=0x909003eb;	// skip
+			*(pos+4)=0x90;
 			break;
 		case t_INCb:
 		case t_INCw:
 		case t_INCd:
-			cache_addd(0x9040c18b,pos); // mov eax,ecx; inc eax
-			cache_addb(0x90,pos+4);
+			*(uint32_t*)pos=0x9040c18b;	// mov eax,ecx; inc eax
+			*(pos+4)=0x90;
 			break;
 		case t_DECb:
 		case t_DECw:
 		case t_DECd:
-			cache_addd(0x9048c18b,pos); // mov eax,ecx; dec eax
-			cache_addb(0x90,pos+4);
+			*(uint32_t*)pos=0x9048c18b;	// mov eax,ecx; dec eax
+			*(pos+4)=0x90;
 			break;
 		case t_NEGb:
 		case t_NEGw:
 		case t_NEGd:
-			cache_addd(0xd8f7c18b,pos); // mov eax,ecx; neg eax
-			cache_addb(0x90,pos+4);
+			*(uint32_t*)pos=0xd8f7c18b;	// mov eax,ecx; neg eax
+			*(pos+4)=0x90;
 			break;
 		default:
-			cache_addd((Bit32u)((Bit8u*)fct_ptr - (pos+1+4)),pos+1);	// fill function pointer
+			*(uint32_t*)(pos+1)=(uint32_t)((uint8_t*)fct_ptr - ((uint8_t*)cache_rwtox(pos)+1+4));	// fill function pointer
 			break;
 	}
 #else
-	cache_addd((Bit32u)((Bit8u*)fct_ptr - (pos+1+4)),pos+1);	// fill function pointer
+	*(uint32_t*)(pos+1)=(uint32_t)((uint8_t*)fct_ptr - ((uint8_t*)cache_rwtox(pos)+1+4));	// fill function pointer
 #endif
 }
 #endif
 
-static void cache_block_closing(const Bit8u* block_start,Bitu block_size) { }
+static void cache_block_closing(uint8_t* block_start,Bitu block_size) { (void)block_start; (void)block_size; }
 
 static void cache_block_before_close(void) { }

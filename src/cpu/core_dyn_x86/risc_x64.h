@@ -83,31 +83,31 @@ public:
 
 	opcode& setword() {is_word=true; return *this;}
 	opcode& set64(void) {rex|=0x48;return *this;}
-	opcode& setimm(Bit64u _imm, int size) {imm=_imm;imm_size=size;return *this;}
+	opcode& setimm(uint64_t _imm, int size) {imm=_imm;imm_size=size;return *this;}
 
 	opcode& setreg(int r, Bitu acc=1); // acc: 0=low byte, 1=word/dword, 4=high byte
 	opcode& setrm(int r, Bitu acc=1);
 	opcode& setabsaddr(void* addr);
 	opcode& setea(int rbase, int rscale=-1, Bitu scale=0, Bits off=0);
 
-	void Emit8Reg(Bit8u op);
-	void Emit8(Bit8u op);
-	void Emit16(Bit16u op);
+	void Emit8Reg(uint8_t op);
+	void Emit8(uint8_t op);
+	void Emit16(uint16_t op);
 
 private:
 	bool is_word;
 	int reg;
-	Bit64u imm;
+	uint64_t imm;
 	int imm_size;
 
-	Bit8u rex, modrm, sib;
+	uint8_t rex, modrm, sib;
 	Bits offset;
 
 	void EmitImm(void) {
 		switch(imm_size) {
-		case 1: cache_addb((Bit8u)imm);break;
-		case 2: cache_addw((Bit16u)imm);break;
-		case 4: cache_addd((Bit32u)imm);break;
+		case 1: cache_addb((uint8_t)imm);break;
+		case 2: cache_addw((uint16_t)imm);break;
+		case 4: cache_addd((uint32_t)imm);break;
 		case 8: cache_addq(imm);break;
 		}
 	}
@@ -119,25 +119,25 @@ private:
 			case 0:
 				if ((modrm&7)==5) {
 					// update offset to be RIP relative
-					Bits diff = offset - (Bits)cache.pos - 4 - imm_size;
-					if ((Bit32s)diff == diff) offset = diff;
+					Bits diff = offset - (Bits)cache_rwtox(cache.pos) - 4 - imm_size;
+					if ((int32_t)diff == diff) offset = diff;
 					else { // try 32-bit absolute address
-						if ((Bit32s)offset != offset) IllegalOption("opcode::Emit: bad RIP address");
+						if ((int32_t)offset != offset) IllegalOption("opcode::Emit: bad RIP address");
 						// change emitted modrm base from 5 to 4 (use sib)
 						cache_addb(modrm-1,cache.pos-1);
 						cache_addb(0x25); // sib: [none+1*none+simm32]
 					}
 				} else if ((modrm&7)!=4 || (sib&7)!=5)
 					break;
-			case 2:	cache_addd((Bit32u)offset); break;
-			case 1: cache_addb((Bit8u)offset); break;
+			case 2:	cache_addd((uint32_t)offset); break;
+			case 1: cache_addb((uint8_t)offset); break;
 			}
 		}
 		EmitImm();
 	}
 };
 
-void opcode::Emit8Reg(Bit8u op) {
+void opcode::Emit8Reg(uint8_t op) {
 	if (is_word) cache_addb(0x66);
 	if (reg>=8) rex |= 0x41;
 	if (rex) cache_addb(rex);
@@ -145,14 +145,14 @@ void opcode::Emit8Reg(Bit8u op) {
 	EmitImm();
 }
 
-void opcode::Emit8(Bit8u op) {
+void opcode::Emit8(uint8_t op) {
 	if (is_word) cache_addb(0x66);
 	if (rex) cache_addb(rex);
 	cache_addw(op+(modrm<<8));
 	EmitSibOffImm();
 }
 
-void opcode::Emit16(Bit16u op) {
+void opcode::Emit16(uint16_t op) {
 	if (is_word) cache_addb(0x66);
 	if (rex) cache_addb(rex);
 	cache_addw(op);
@@ -191,12 +191,12 @@ opcode& opcode::setabsaddr(void* addr) {
 	if (reg>=8) rex |= 0x44;
 	modrm = (reg&7)<<3;
 	offset = (Bits)addr - (Bits)&cpu_regs;
-	if ((Bit32s)offset == offset) { // [RBP+(Bit8s/Bit32s)]
-		if ((Bit8s)offset == offset) modrm += 0x45;
+	if ((int32_t)offset == offset) { // [RBP+(int8_t/int32_t)]
+		if ((int8_t)offset == offset) modrm += 0x45;
 		else modrm += 0x85;
 	} else {
 		offset = (Bits)addr;
-		modrm += 5; // [RIP+Bit32s] or [abs Bit32s]
+		modrm += 5; // [RIP+int32_t] or [abs int32_t]
 	}
 
 	return *this;
@@ -211,14 +211,14 @@ opcode& opcode::setea(int rbase, int rscale, Bitu scale, Bits off) {
 
 	if (rbase<0 || rscale>=0 || rbase==4) { // sib required
 		modrm += 4;
-		if (rscale>=0) sib = (Bit8u)((scale<<6)+(rscale<<3));
+		if (rscale>=0) sib = (uint8_t)((scale<<6)+(rscale<<3));
 		else sib = 4<<3;
 		if (rbase>=0) sib += rbase;
 		else sib += 5;
 	} else modrm += rbase;
 
 	if (rbase==5 || (off && rbase>=0)) {
-		if ((Bit8s)off == off) modrm += 0x40;
+		if ((int8_t)off == off) modrm += 0x40;
 		else modrm += 0x80;
 	}
 
@@ -228,12 +228,12 @@ opcode& opcode::setea(int rbase, int rscale, Bitu scale, Bits off) {
 
 class GenReg {
 public:
-	GenReg(Bit8u _index) : index(_index) {
-		notusable=false;dynreg=0;
+	GenReg(uint8_t _index) : index(_index) {
+		notusable=false;dynreg=nullptr;
 	}
 	DynReg  * dynreg;
 	Bitu last_used;			//Keeps track of last assigned regs 
-	const Bit8u index;
+	const uint8_t index;
 	bool notusable;
 	void Load(DynReg * _dynreg,bool stale=false) {
 		if (!_dynreg) return;
@@ -258,30 +258,32 @@ public:
 			Save();
 		}
 		dynreg->flags&=~(DYNFLG_CHANGED|DYNFLG_ACTIVE);
-		dynreg->genreg=0;dynreg=0;
+		dynreg->genreg=nullptr;dynreg=nullptr;
 	}
 	void Clear(void) {
 		if (!dynreg) return;
 		if (dynreg->flags&DYNFLG_CHANGED) {
 			Save();
 		}
-		dynreg->genreg=0;dynreg=0;
+		dynreg->genreg=nullptr;dynreg=nullptr;
 	}
 };
 
-static BlockReturn gen_runcodeInit(const Bit8u *code);
-static BlockReturn (*gen_runcode)(const Bit8u *code) = gen_runcodeInit;
+static BlockReturnDynX86 gen_runcodeInit(uint8_t *code);
+static BlockReturnDynX86 (*gen_runcode)(uint8_t *code) = gen_runcodeInit;
 
-static BlockReturn gen_runcodeInit(const Bit8u *code) {
-	const Bit8u* oldpos = cache.pos;
+static BlockReturnDynX86 gen_runcodeInit(uint8_t *code) {
+	uint8_t* oldpos = cache.pos;
 	cache.pos = &cache_code_link_blocks[128];
-	gen_runcode = (BlockReturn(*)(const Bit8u*))cache.pos;
+	gen_runcode = (BlockReturnDynX86(*)(uint8_t*))cache_rwtox(cache.pos);
 
 	opcode(5).Emit8Reg(0x50);  // push rbp
 	opcode(15).Emit8Reg(0x50); // push r15
 	opcode(14).Emit8Reg(0x50); // push r14
 	// mov rbp, &cpu_regs
-	if ((Bit32u)(Bitu)&cpu_regs == (Bitu)&cpu_regs) opcode(5).setimm((Bitu)&cpu_regs,4).Emit8Reg(0xB8);
+    /* NTS: For VS2019, mere typecasting won't correctly detect whether the pointer is small enough to fit in 32 bits.
+            We have to mask and compare. If the pointer is above 4GB and the wrong choice is made, dynamic core will crash. --J.C. */
+	if ((((Bitu)&cpu_regs) & (Bitu)0xFFFFFFFFul) == (Bitu)&cpu_regs) opcode(5).setimm((Bitu)&cpu_regs,4).Emit8Reg(0xB8);
 	else opcode(5).set64().setimm((Bitu)&cpu_regs,8).Emit8Reg(0xB8);
 	opcode(13).Emit8Reg(0x50); // push r13
 	opcode(12).Emit8Reg(0x50); // push r12
@@ -294,7 +296,7 @@ static BlockReturn gen_runcodeInit(const Bit8u *code) {
 	opcode(15).set64().setrm(4).Emit8(0x8B);  // mov r15, rsp
 	opcode(0).setimm(FMASK_TEST,4).Emit8Reg(0x25); // and eax, FMASK_TEST
 	cache_addb(0x48);cache_addw(0x158D); // lea rdx, [rip+simm32]
-	const Bit8u *diff = cache.pos;
+	uint8_t *diff = cache.pos;
 	cache_addd(0);
 	opcode(4).set64().setrm(4).setimm(~15,1).Emit8(0x83); // and rsp, ~15
 	opcode(15).Emit8Reg(0x50);  // push r15
@@ -303,7 +305,7 @@ static BlockReturn gen_runcodeInit(const Bit8u *code) {
 	opcode(0).setea(4,-1,0,CALLSTACK).Emit8(0x89);  // mov [rsp+8/40], eax
 	opcode(4).setrm(ARG0_REG).Emit8(0xFF);   // jmp ARG0
 
-	cache_addd((Bit32u)(cache.pos - diff - 4),diff);
+	*(uint32_t*)diff = (uint32_t)(cache.pos - diff - 4);
 	// eax = return value, ecx = flags
 	opcode(1).setea(5,-1,0,offsetof(CPU_Regs,flags)).Emit8(0x33); // xor ecx, reg_flags
 	opcode(4).setrm(1).setimm(FMASK_TEST,4).Emit8(0x81);          // and ecx,FMASK_TEST
@@ -370,7 +372,7 @@ static GenReg * FindDynReg(DynReg * dynreg,bool stale=false) {
 	return newreg;
 }
 
-static Bit8u GetNextReg(bool low=false) {
+static uint8_t GetNextReg(bool low=false) {
 	Bitu i;
 	Bitu first_used,first_index;
 	first_used=x64gen.last_used+1;
@@ -398,7 +400,7 @@ static void ForceDynReg(GenReg * genreg,DynReg * dynreg) {
 		if (genreg->dynreg) genreg->Clear();
 		// mov dst32, src32
 		opcode(genreg->index).setrm(dynreg->genreg->index).Emit8(0x8B);
-		dynreg->genreg->dynreg=0;
+		dynreg->genreg->dynreg=nullptr;
 		dynreg->genreg=genreg;
 		genreg->dynreg=dynreg;
 	} else genreg->Load(dynreg);
@@ -420,7 +422,7 @@ static void gen_setupreg(DynReg * dnew,DynReg * dsetup) {
 	/* Not the same genreg must be wrong */
 	if (dnew->genreg) {
 		/* Check if the genreg i'm changing is actually linked to me */
-		if (dnew->genreg->dynreg==dnew) dnew->genreg->dynreg=0;
+		if (dnew->genreg->dynreg==dnew) dnew->genreg->dynreg=nullptr;
 	}
 	dnew->genreg=dsetup->genreg;
 	if (dnew->genreg) dnew->genreg->dynreg=dnew;
@@ -475,15 +477,17 @@ static void gen_needcarry(void) {
 	}
 }
 
+/* UNUSED
 static void gen_setzeroflag(void) {
 	if (x64gen.flagsactive) IllegalOption("gen_setzeroflag");
 	opcode(1).setea(4,-1,0,CALLSTACK).setimm(0x40,1).Emit8(0x83); // or dword [rsp+8/40],0x40
-}
+}*/
 
+/* UNUSED
 static void gen_clearzeroflag(void) {
 	if (x64gen.flagsactive) IllegalOption("gen_clearzeroflag");
 	opcode(4).setea(4,-1,0,CALLSTACK).setimm(~0x40,1).Emit8(0x83); // and dword [rsp+8/40],~0x40
-}
+}*/
 
 static bool skip_flags=false;
 
@@ -496,7 +500,7 @@ static void gen_reinit(void) {
 	x64gen.last_used=0;
 	x64gen.flagsactive=false;
 	for (Bitu i=0;i<X64_REGS;i++) {
-		x64gen.regs[i]->dynreg=0;
+		x64gen.regs[i]->dynreg=nullptr;
 	}
 }
 
@@ -521,7 +525,7 @@ static void gen_load_host(void * data,DynReg * dr1,Bitu size) {
 static void gen_mov_host(void * data,DynReg * dr1,Bitu size,Bitu di1=0) {
 	int idx = FindDynReg(dr1,size==4)->index;
 	opcode op;
-	Bit8u tmp;
+	uint8_t tmp;
 	switch (size) {
 	case 1:
 		op.setreg(idx,di1);
@@ -530,6 +534,26 @@ static void gen_mov_host(void * data,DynReg * dr1,Bitu size,Bitu di1=0) {
 	case 2: op.setword(); // mov r16, []
 	case 4: op.setreg(idx);
 		tmp = 0x8B; // mov r32, []
+		break;
+	default:
+		IllegalOption("gen_mov_host");
+	}
+	op.setabsaddr(data).Emit8(tmp);
+	dr1->flags|=DYNFLG_CHANGED;
+}
+
+static void gen_save_host(void * data,DynReg * dr1,Bitu size,Bitu di1=0) {
+	int idx = FindDynReg(dr1)->index;
+	opcode op;
+	uint8_t tmp;
+	switch (size) {
+	case 1:
+		op.setreg(idx,di1);
+		tmp = 0x88; // mov [], r8
+		break;
+	case 2: op.setword(); // mov [], r16
+	case 4: op.setreg(idx);
+		tmp = 0x89; // mov [], r32
 		break;
 	default:
 		IllegalOption("gen_mov_host");
@@ -558,7 +582,7 @@ static void gen_load_arg_reg(int argno,DynReg *dr,const char *s) {
 					opcode(src->index).setimm(24,1).setrm(gen->index).Emit16(0xA40F);
 					op.setrm(gen->index,0);
 				} else op.setrm(src->index,4);
-			} else op.setabsaddr(((Bit8u*)dr->data)+1);
+			} else op.setabsaddr(((uint8_t*)dr->data)+1);
 			op.Emit16(0xB60F); // movzx r32, r/m8
 			break;
 		case 'l':
@@ -584,16 +608,16 @@ static void gen_load_arg_reg(int argno,DynReg *dr,const char *s) {
 static void gen_load_imm(int index,Bitu imm) {
 	if (imm==0)
 		opcode(index).setrm(index).Emit8(0x33); // xor r32,r32
-	else if ((Bit32u)imm==imm)
+	else if ((uint32_t)imm==imm)
 		opcode(index).setimm(imm,4).Emit8Reg(0xB8); // MOV r32, imm32
-	else if ((Bit32s)imm==(Bits)imm)
+	else if ((int32_t)imm==(Bits)imm)
 		opcode(0).set64().setimm(imm,4).setrm(index).Emit8(0xC7); // mov r64, simm32
 	else
 		opcode(index).set64().setabsaddr((void*)imm).Emit8(0x8D); // lea r64, [imm]
 }
 
 static void gen_dop_byte(DualOps op,DynReg * dr1,Bitu di1,DynReg * dr2,Bitu di2) {
-	Bit8u tmp;
+	uint8_t tmp;
 	opcode i(FindDynReg(dr1)->index,true,di1);
 	i.setrm(FindDynReg(dr2)->index,di2);
 
@@ -619,7 +643,7 @@ nochange:
 }
 
 static void gen_dop_byte_imm(DualOps op,DynReg * dr1,Bitu di1,Bitu imm) {
-	Bit8u tmp=0x80;
+	uint8_t tmp=0x80;
 	int dst = FindDynReg(dr1)->index;
 	opcode i;
 	i.setimm(imm,1);
@@ -652,19 +676,19 @@ static void gen_dop_byte_imm_mem(DualOps op,DynReg * dr1,Bitu di1,void* data) {
 	Bits rbpdiff = addr - (Bits)&cpu_regs;
 	Bits ripdiff = addr - (Bits)cache.pos;
 	if (ripdiff<0) ripdiff = ~ripdiff+32;
-	if ((Bit32s)addr==addr || (Bit32s)rbpdiff==rbpdiff || ripdiff < 0x7FFFFFE0ll)
+	if ((int32_t)addr==addr || (int32_t)rbpdiff==rbpdiff || ripdiff < 0x7FFFFFE0ll)
 		i = opcode(FindDynReg(dr1)->index,true,di1).setabsaddr(data);
 	else {
 		GenReg* dst = FindDynReg(dr1);
 		dst->notusable=true;
 		int src = GetNextReg(di1!=0);
 		dst->notusable=false;
-		if ((Bit32u)addr == (Bitu)addr) opcode(src).setimm(addr,4).Emit8Reg(0xB8);
+		if ((uint32_t)addr == (Bitu)addr) opcode(src).setimm(addr,4).Emit8Reg(0xB8);
 		else opcode(src).setimm(addr,8).set64().Emit8Reg(0xB8);
 		i = opcode(dst->index,true,di1).setea(src);
 	}
 
-	Bit8u tmp;
+	uint8_t tmp;
 	switch (op) {
 	case DOP_ADD:	tmp=0x02; break;
 	case DOP_ADC:	tmp=0x12; break;
@@ -685,7 +709,7 @@ nochange:
 }
 
 static void gen_sop_byte(SingleOps op,DynReg * dr1,Bitu di1) {
-	Bit8u tmp;
+	uint8_t tmp;
 	int dst = FindDynReg(dr1)->index;
 	opcode i;
 
@@ -717,7 +741,7 @@ static void gen_extend_word(bool sign,DynReg * ddr,DynReg * dsr) {
 static void gen_extend_byte(bool sign,bool dword,DynReg * ddr,DynReg * dsr,Bitu dsi) {
 	if (ddr==dsr && dword && dsr->genreg==NULL) {
 		opcode op = opcode(FindDynReg(ddr,true)->index);
-		if (dsi) op.setabsaddr((void*)(((Bit8u*)dsr->data)+1));
+		if (dsi) op.setabsaddr((void*)(((uint8_t*)dsr->data)+1));
 		else op.setabsaddr(dsr->data);
 		op.Emit16(sign ? 0xBE0F:0xB60F); // movsx/movzx r32,m8
 	} else {
@@ -772,7 +796,7 @@ static void gen_lea(DynReg * ddr,DynReg * dsr1,DynReg * dsr2,Bitu scale,Bits imm
 }
 
 static void gen_dop_word(DualOps op,bool dword,DynReg * dr1,DynReg * dr2) {
-	Bit8u tmp;
+	uint8_t tmp;
 	GenReg *gr2 = FindDynReg(dr2);
 	GenReg *gr1 = FindDynReg(dr1,dword && op==DOP_MOV);
 
@@ -806,14 +830,14 @@ nochange:
 }
 
 static void gen_dop_word_imm(DualOps op,bool dword,DynReg * dr1,Bits imm) {
-	Bit8u tmp=0x81;
+	uint8_t tmp=0x81;
 	int dst = FindDynReg(dr1,dword && op==DOP_MOV)->index;
 	opcode i;
 	if (!dword) {
 		i.setword();
-		imm = (Bit16s)imm;
-	} else imm = (Bit32s)imm;
-	if (op <= DOP_OR && (Bit8s)imm==imm) {
+		imm = (int16_t)imm;
+	} else imm = (int32_t)imm;
+	if (op <= DOP_OR && (int8_t)imm==imm) {
 		i.setimm(imm, 1);
 		tmp = 0x83;
 	} else i.setimm(imm, dword?4:2);
@@ -837,8 +861,30 @@ nochange:
 	i.setrm(dst).Emit8(tmp);
 }
 
+static void gen_sop_word_imm(ShiftOps op,bool dword,DynReg * dr1,uint8_t imm) {
+	uint8_t tmp=0xC1;
+	int dst = FindDynReg(dr1,dword && (unsigned int)op==(unsigned int)DOP_MOV)->index;
+	opcode i;
+	i.setimm(imm, 1);
+
+	switch (op) {
+	case SHIFT_ROL:	i.setreg(0); break; 
+	case SHIFT_ROR:	i.setreg(1); break; 
+	case SHIFT_RCL:	i.setreg(2); break; 
+	case SHIFT_RCR:	i.setreg(3); break; 
+	case SHIFT_SHL:	i.setreg(4); break; 
+	case SHIFT_SHR:	i.setreg(5); break; 
+	case SHIFT_SAL:	i.setreg(6); break; 
+	case SHIFT_SAR:	i.setreg(7); break; 
+	default:
+		IllegalOption("gen_sop_word_imm");
+	}
+	dr1->flags|=DYNFLG_CHANGED;
+	i.setrm(dst).Emit8(tmp);
+}
+
 static void gen_dop_word(DualOps op,DynReg *dr1,opcode &i) {
-	Bit8u tmp;
+	uint8_t tmp;
 	switch (op) {
 	case DOP_ADD:	tmp=0x03; break; 
 	case DOP_ADC:	tmp=0x13; break;
@@ -870,12 +916,12 @@ static void gen_dop_word_imm_mem(DualOps op,bool dword,DynReg * dr1,void* data) 
 	Bits rbpdiff = addr - (Bits)&cpu_regs;
 	Bits ripdiff = addr - (Bits)cache.pos;
 	if (ripdiff<0) ripdiff = ~ripdiff+32;
-	if ((Bit32s)addr==addr || (Bit32s)rbpdiff==rbpdiff || ripdiff < 0x7FFFFFE0ll)
+	if ((int32_t)addr==addr || (int32_t)rbpdiff==rbpdiff || ripdiff < 0x7FFFFFE0ll)
 		i = opcode(FindDynReg(dr1,dword && op==DOP_MOV)->index,dword).setabsaddr(data);
 	else if (dword && op==DOP_MOV) {
-		if (dr1->genreg) dr1->genreg->dynreg=0;
+		if (dr1->genreg) dr1->genreg->dynreg=nullptr;
 		x64gen.regs[X64_REG_RAX]->Load(dr1,true);
-		if ((Bit32u)addr == (Bitu)addr) {
+		if ((uint32_t)addr == (Bitu)addr) {
 			cache_addb(0x67);
 			opcode(0).setimm(addr,4).Emit8Reg(0xA1);
 		} else opcode(0).setimm(addr,8).Emit8Reg(0xA1);
@@ -886,7 +932,7 @@ static void gen_dop_word_imm_mem(DualOps op,bool dword,DynReg * dr1,void* data) 
 		dst->notusable=true;
 		int src = GetNextReg();
 		dst->notusable=false;
-		if ((Bit32u)addr == (Bitu)addr) opcode(src).setimm(addr,4).Emit8Reg(0xB8);
+		if ((uint32_t)addr == (Bitu)addr) opcode(src).setimm(addr,4).Emit8Reg(0xB8);
 		else opcode(src).setimm(addr,8).set64().Emit8Reg(0xB8);
 		i = opcode(dst->index,dword).setea(src);
 	}
@@ -912,14 +958,14 @@ static void gen_imul_word_imm(bool dword,DynReg * dr1,DynReg * dr2,Bits imm) {
 	else
 		op = opcode(FindDynReg(dr1,dword&&dr1!=dr2)->index,dword).setrm(FindDynReg(dr2)->index);
 
-	if ((Bit8s)imm==imm) op.setimm(imm,1).Emit8(0x6B);
+	if ((int8_t)imm==imm) op.setimm(imm,1).Emit8(0x6B);
 	else op.setimm(imm,dword?4:2).Emit8(0x69);
 	dr1->flags|=DYNFLG_CHANGED;
 }
 
 static void gen_sop_word(SingleOps op,bool dword,DynReg * dr1) {
 	opcode i;
-	Bit8u tmp;
+	uint8_t tmp;
 	if (!dword) i.setword();
 	switch (op) {
 	case SOP_INC: i.setreg(0);tmp=0xFF;break;
@@ -939,7 +985,7 @@ static void gen_shift_byte_cl(Bitu op,DynReg * dr1,Bitu di1,DynReg * drecx) {
 	dr1->flags|=DYNFLG_CHANGED;
 }
 
-static void gen_shift_byte_imm(Bitu op,DynReg * dr1,Bitu di1,Bit8u imm) {
+static void gen_shift_byte_imm(Bitu op,DynReg * dr1,Bitu di1,uint8_t imm) {
 	opcode inst = opcode((int)op).setrm(FindDynReg(dr1)->index,di1);
 	if (imm==1) inst.Emit8(0xD0);
 	else inst.setimm(imm,1).Emit8(0xC0);
@@ -952,7 +998,7 @@ static void gen_shift_word_cl(Bitu op,bool dword,DynReg * dr1,DynReg * drecx) {
 	dr1->flags|=DYNFLG_CHANGED;
 }
 
-static void gen_shift_word_imm(Bitu op,bool dword,DynReg * dr1,Bit8u imm) {
+static void gen_shift_word_imm(Bitu op,bool dword,DynReg * dr1,uint8_t imm) {
 	opcode inst = opcode((int)op,dword).setrm(FindDynReg(dr1)->index);
 	if (imm==1) inst.Emit8(0xD1);
 	else inst.setimm(imm,1).Emit8(0xC1);
@@ -1008,7 +1054,7 @@ static void gen_dshift_cl(bool dword,bool left,DynReg * dr1,DynReg * dr2,DynReg 
 	dr1->flags|=DYNFLG_CHANGED;
 }
 
-static void gen_call_ptr(void *func=NULL, Bit8u ptr=0) {
+static void gen_call_ptr(void *func=NULL, uint8_t ptr=0) {
 	x64gen.regs[X64_REG_RAX]->Clear();
 	x64gen.regs[X64_REG_RCX]->Clear();
 	x64gen.regs[X64_REG_RDX]->Clear();
@@ -1026,8 +1072,8 @@ static void gen_call_ptr(void *func=NULL, Bit8u ptr=0) {
 
 	/* Do the actual call to the procedure */
 	if (func!=NULL) {
-		Bits diff = (Bits)func - (Bits)cache.pos - 5;
-		if ((Bit32s)diff == diff) {
+		Bits diff = (Bits)func - (Bits)cache_rwtox(cache.pos) - 5;
+		if ((int32_t)diff == diff) {
 			opcode(0).setimm(diff,4).Emit8Reg(0xE8); // call rel32
 			return;
 		}
@@ -1053,7 +1099,7 @@ static void gen_call_function(void * func,const char* ops,...) {
 			case 'I':       /* immediate value */
 				gen = x64gen.regs[reg_args[paramcount++]];
 				gen->Clear();
-				if (*ops++!='p') gen_load_imm(gen->index,va_arg(params,Bit32u));
+				if (*ops++!='p') gen_load_imm(gen->index,va_arg(params,uint32_t));
 				else gen_load_imm(gen->index,va_arg(params,Bitu));
 				break;
 			case 'D':       /* Dynamic register */
@@ -1084,7 +1130,7 @@ static void gen_call_function(void * func,const char* ops,...) {
 		GenReg * genret;
 		if (rettype == 'd') {
 			genret=x64gen.regs[X64_REG_RAX];
-			if (dynret->genreg) dynret->genreg->dynreg=0;
+			if (dynret->genreg) dynret->genreg->dynreg=nullptr;
 			genret->Load(dynret,true);
 		} else {
 			opcode op(0); // src=eax/ax/al/ah
@@ -1110,15 +1156,15 @@ static void gen_call_function(void * func,const char* ops,...) {
 	}
 }
 
-static void gen_call_write(DynReg * dr,Bit32u val,Bitu write_size) {
+static void gen_call_write(DynReg * dr,uint32_t val,Bitu write_size) {
 	void *func;
 	gen_protectflags();
 	gen_load_arg_reg(0,dr,"rd");
 
 	switch (write_size) {
-		case 1: func = (void*)mem_writeb_checked; break;
-		case 2: func = (void*)mem_writew_checked; break;
-		case 4: func = (void*)mem_writed_checked; break;
+		case 1: func = (void*)(use_dynamic_core_with_paging ? mem_writeb_checked_pagefault : mem_writeb_checked); break;
+		case 2: func = (void*)(use_dynamic_core_with_paging ? mem_writew_checked_pagefault : mem_writew_checked); break;
+		case 4: func = (void*)(use_dynamic_core_with_paging ? mem_writed_checked_pagefault : mem_writed_checked); break;
 		default: IllegalOption("gen_call_write");
 	}
 
@@ -1127,55 +1173,61 @@ static void gen_call_write(DynReg * dr,Bit32u val,Bitu write_size) {
 	gen_call_ptr(func);
 }
 
-static const Bit8u * gen_create_branch(BranchTypes type) {
+static uint8_t * gen_create_branch(BranchTypes type) {
 	/* First free all registers */
 	cache_addw(0x70+type);
 	return (cache.pos-1);
 }
 
-static void gen_fill_branch(const Bit8u * data,const Bit8u * from=cache.pos) {
+static void gen_fill_branch(uint8_t * data,uint8_t * from=cache.pos) {
 #if C_DEBUG
 	Bits len=from-data-1;
 	if (len<0) len=~len;
 	if (len>127)
-		LOG_MSG("Big jump %" sBitfs(d),len);
+		LOG_MSG("Big jump %ld",len);
 #endif
-	cache_addb((Bit8u)(from-data-1),data);
+	*data=(uint8_t)(from-data-1);
 }
 
-static const Bit8u * gen_create_branch_long(BranchTypes type) {
+static uint8_t * gen_create_branch_long(BranchTypes type) {
 	cache_addw(0x800f+(type<<8));
 	cache_addd(0);
 	return (cache.pos-4);
 }
 
-static void gen_fill_branch_long(const Bit8u * data,const Bit8u * from=cache.pos) {
-	cache_addd((Bit32u)(from-data-4),data);
+static void gen_fill_branch_long(uint8_t * data,uint8_t * from=cache.pos) {
+	*(uint32_t*)data=(uint32_t)(from-data-4);
 }
 
-static const Bit8u * gen_create_jump(const Bit8u * to=0) {
+static uint8_t * gen_create_jump(uint8_t * to=nullptr) {
 	/* First free all registers */
 	cache_addb(0xe9);
-	cache_addd((Bit32u)(to-(cache.pos+4)));
+	cache_addd((uint32_t)(to-(cache.pos+4)));
 	return (cache.pos-4);
 }
 
-static void gen_fill_jump(const Bit8u * data,const Bit8u * to=cache.pos) {
-	gen_fill_branch_long(data,to);
+static void gen_fill_jump(uint8_t * data,uint8_t * to=cache.pos) {
+	*(uint32_t*)data=(uint32_t)(to-data-4);
 }
 
-static const Bit8u * gen_create_short_jump(void) {
+static uint8_t * gen_create_short_jump(void) {
 	cache_addw(0x00EB);
 	return cache.pos-1;
 }
 
-static void gen_fill_short_jump(const Bit8u * data, const Bit8u * to=cache.pos) {
-	gen_fill_branch(data,to);
+static void gen_fill_short_jump(uint8_t * data, uint8_t * to=cache.pos) {
+#if C_DEBUG
+	Bits len=to-data-1;
+	if (len<0) len=~len;
+	if (len>127)
+		LOG_MSG("Big jump %ld",len);
+#endif
+	data[0] = (uint8_t)(to-data-1);
 }
 
-static void gen_jmp_ptr(void * _ptr,Bit32s imm=0) {
+static void gen_jmp_ptr(void * _ptr,int32_t imm=0) {
 	Bitu ptr = (Bitu)_ptr;
-	if ((Bit32u)ptr == ptr) {
+	if ((uint32_t)ptr == ptr) {
 		cache_addb(0x67); // 32-bit abs address
 		opcode(0).set64().setimm(ptr,4).Emit8Reg(0xA1);
 	} else opcode(0).set64().setimm(ptr,8).Emit8Reg(0xA1);
@@ -1194,14 +1246,18 @@ static void gen_load_flags(DynReg * dynreg) {
 }
 
 static void gen_save_host_direct(void *data,Bitu imm) {
-	if ((Bit32s)imm != (Bits)imm) {
+	if ((int32_t)imm != (Bits)imm) {
 		opcode(0).setimm(imm,4).setabsaddr(data).Emit8(0xC7); // mov dword[], imm32 (low dword)
-		opcode(0).setimm(imm>>32,4).setabsaddr((Bit8u*)data+4).Emit8(0xC7); // high dword
+		opcode(0).setimm(imm>>32,4).setabsaddr((uint8_t*)data+4).Emit8(0xC7); // high dword
 	} else
-		opcode(0).set64().setimm(imm,4).setabsaddr(data).Emit8(0xC7); // mov qword[], Bit32s
+		opcode(0).set64().setimm(imm,4).setabsaddr(data).Emit8(0xC7); // mov qword[], int32_t
 }
 
-static void gen_return(BlockReturn retcode) {
+static void gen_test_host_byte(void * data, uint8_t imm) {
+	opcode(0).setimm(imm,1).setabsaddr(data).Emit8(0xF6); // test byte[], uint8_t
+}
+
+static void gen_return(BlockReturnDynX86 retcode) {
 	gen_protectflags();
 	opcode(1).setea(4,-1,0,CALLSTACK).Emit8(0x8B); // mov ecx, [rsp+8/40]
 	opcode(0).set64().setrm(4).setimm(CALLSTACK+8,1).Emit8(0x83); // add rsp,16/48
@@ -1213,7 +1269,7 @@ static void gen_return(BlockReturn retcode) {
 	opcode(4).setea(4,-1,0,CALLSTACK-8).Emit8(0xFF); // jmp [rsp+CALLSTACK-8]
 }
 
-static void gen_return_fast(BlockReturn retcode,bool ret_exception=false) {
+static void gen_return_fast(BlockReturnDynX86 retcode,bool ret_exception=false) {
 	if (GCC_UNLIKELY(x64gen.flagsactive)) IllegalOption("gen_return_fast");
 	opcode(1).setabsaddr(&reg_flags).Emit8(0x8B); // mov ECX, [cpu_regs.flags]
 	if (!ret_exception) {
@@ -1244,29 +1300,88 @@ static void gen_init(void) {
 	x64gen.regs[X64_REG_R15]=new GenReg(15);
 }
 
+static void gen_free(void) {
+	if (x64gen.regs[X64_REG_RAX]) {
+		delete x64gen.regs[X64_REG_RAX];
+		x64gen.regs[X64_REG_RAX] = NULL;
+	}
+	if (x64gen.regs[X64_REG_RCX]) {
+		delete x64gen.regs[X64_REG_RCX];
+		x64gen.regs[X64_REG_RCX] = NULL;
+	}
+	if (x64gen.regs[X64_REG_RDX]) {
+		delete x64gen.regs[X64_REG_RDX];
+		x64gen.regs[X64_REG_RDX] = NULL;
+	}
+	if (x64gen.regs[X64_REG_RBX]) {
+		delete x64gen.regs[X64_REG_RBX];
+		x64gen.regs[X64_REG_RBX] = NULL;
+	}
+	if (x64gen.regs[X64_REG_RSI]) {
+		delete x64gen.regs[X64_REG_RSI];
+		x64gen.regs[X64_REG_RSI] = NULL;
+	}
+	if (x64gen.regs[X64_REG_RDI]) {
+		delete x64gen.regs[X64_REG_RDI];
+		x64gen.regs[X64_REG_RDI] = NULL;
+	}
+	if (x64gen.regs[X64_REG_R8]) {
+		delete x64gen.regs[X64_REG_R8];
+		x64gen.regs[X64_REG_R8] = NULL;
+	}
+	if (x64gen.regs[X64_REG_R9]) {
+		delete x64gen.regs[X64_REG_R9];
+		x64gen.regs[X64_REG_R9] = NULL;
+	}
+	if (x64gen.regs[X64_REG_R10]) {
+		delete x64gen.regs[X64_REG_R10];
+		x64gen.regs[X64_REG_R10] = NULL;
+	}
+	if (x64gen.regs[X64_REG_R11]) {
+		delete x64gen.regs[X64_REG_R11];
+		x64gen.regs[X64_REG_R11] = NULL;
+	}
+	if (x64gen.regs[X64_REG_R12]) {
+		delete x64gen.regs[X64_REG_R12];
+		x64gen.regs[X64_REG_R12] = NULL;
+	}
+	if (x64gen.regs[X64_REG_R13]) {
+		delete x64gen.regs[X64_REG_R13];
+		x64gen.regs[X64_REG_R13] = NULL;
+	}
+	if (x64gen.regs[X64_REG_R14]) {
+		delete x64gen.regs[X64_REG_R14];
+		x64gen.regs[X64_REG_R14] = NULL;
+	}
+	if (x64gen.regs[X64_REG_R15]) {
+		delete x64gen.regs[X64_REG_R15];
+		x64gen.regs[X64_REG_R15] = NULL;
+	}
+}
+
 #if defined(X86_DYNFPU_DH_ENABLED)
 static void gen_dh_fpu_saveInit(void);
 static void (*gen_dh_fpu_save)(void)  = gen_dh_fpu_saveInit;
 
 // DO NOT USE opcode::setabsaddr IN THIS FUNCTION (RBP unavailable at execution time)
 static void gen_dh_fpu_saveInit(void) {
-	const Bit8u* oldpos = cache.pos;
+	uint8_t* oldpos = cache.pos;
 	cache.pos = &cache_code_link_blocks[64];
-	gen_dh_fpu_save = (void(*)(void))cache.pos;
+	gen_dh_fpu_save = (void(*)(void))cache_rwtox(cache.pos);
 
 	Bitu addr = (Bitu)&dyn_dh_fpu;
 	// mov RAX, &dyn_dh_fpu
-	if ((Bit32u)addr == addr) opcode(0).setimm(addr,4).Emit8Reg(0xB8);
+	if ((uint32_t)addr == addr) opcode(0).setimm(addr,4).Emit8Reg(0xB8);
 	else opcode(0).set64().setimm(addr,8).Emit8Reg(0xB8);
 
 	// fnsave [dyn_dh_fpu.state]
-	opcode(6).setea(0,-1,0,offsetof(struct dyn_dh_fpu,state)).Emit8(0xdd);
+	opcode(6).setea(0,-1,0,offsetof(dyn_dh_fpu_struct,state)).Emit8(0xdd);
 	// fldcw [dyn_dh_fpu.host_cw]
-	opcode(5).setea(0,-1,0,offsetof(struct dyn_dh_fpu,host_cw)).Emit8(0xd9);
+	opcode(5).setea(0,-1,0,offsetof(dyn_dh_fpu_struct,host_cw)).Emit8(0xd9);
 	// mov byte [dyn_dh_fpu.state_used], 0
-	opcode(0).setimm(0,1).setea(0,-1,0,offsetof(struct dyn_dh_fpu,state_used)).Emit8(0xc6);
+	opcode(0).setimm(0,1).setea(0,-1,0,offsetof(dyn_dh_fpu_struct,state_used)).Emit8(0xc6);
 	// or byte [dyn_dh_fpu.state.cw], 0x3F
-	opcode(1).setimm(0x3F,1).setea(0,-1,0,offsetof(struct dyn_dh_fpu,state.cw)).Emit8(0x80);
+	opcode(1).setimm(0x3F,1).setea(0,-1,0,offsetof(dyn_dh_fpu_struct,state.cw)).Emit8(0x80);
 	cache_addb(0xC3); // RET
 
 	cache.pos = oldpos;

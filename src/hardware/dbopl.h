@@ -19,7 +19,7 @@
 #include "adlib.h"
 #include "dosbox.h"
 
-//Use 8 handlers based on a small logatirmic wavetabe and an exponential table for volume
+//Use 8 handlers based on a small logarithmic wavetable and an exponential table for volume
 #define WAVE_HANDLER	10
 //Use a logarithmic wavetable with an exponential table for volume
 #define WAVE_TABLELOG	11
@@ -40,7 +40,7 @@ typedef Bits ( DB_FASTCALL *WaveHandler) ( Bitu i, Bitu volume );
 #endif
 
 typedef Bits ( DBOPL::Operator::*VolumeHandler) ( );
-typedef Channel* ( DBOPL::Channel::*SynthHandler) ( Chip* chip, Bit32u samples, Bit32s* output );
+typedef Channel* ( DBOPL::Channel::*SynthHandler) ( Chip* chip, uint32_t samples, int32_t* output );
 
 //Different synth modes that can generate blocks of data
 typedef enum {
@@ -82,46 +82,46 @@ public:
 		ATTACK,
 	} State;
 
-	VolumeHandler volHandler;
+	VolumeHandler volHandler = NULL;
 
 #if (DBOPL_WAVE == WAVE_HANDLER)
-	WaveHandler waveHandler;	//Routine that generate a wave 
+	WaveHandler waveHandler = NULL;	//Routine that generate a wave 
 #else
-	Bit16s* waveBase;
-	Bit32u waveMask;
-	Bit32u waveStart;
+	int16_t* waveBase = NULL;
+	uint32_t waveMask = 0;
+	uint32_t waveStart = 0;
 #endif
-	Bit32u waveIndex;			//WAVE_BITS shifted counter of the frequency index
-	Bit32u waveAdd;				//The base frequency without vibrato
-	Bit32u waveCurrent;			//waveAdd + vibratao
+	uint32_t waveIndex = 0;			//WAVE_BITS shifted counter of the frequency index
+	uint32_t waveAdd = 0;				//The base frequency without vibrato
+	uint32_t waveCurrent = 0;			//waveAdd + vibrato
 
-	Bit32u chanData;			//Frequency/octave and derived data coming from whatever channel controls this
-	Bit32u freqMul;				//Scale channel frequency with this, TODO maybe remove?
-	Bit32u vibrato;				//Scaled up vibrato strength
-	Bit32s sustainLevel;		//When stopping at sustain level stop here
-	Bit32s totalLevel;			//totalLevel is added to every generated volume
-	Bit32u currentLevel;		//totalLevel + tremolo
-	Bit32s volume;				//The currently active volume
+	uint32_t chanData = 0;			//Frequency/octave and derived data coming from whatever channel controls this
+	uint32_t freqMul = 0;				//Scale channel frequency with this, TODO maybe remove?
+	uint32_t vibrato = 0;				//Scaled up vibrato strength
+	int32_t sustainLevel = 0;		//When stopping at sustain level stop here
+	int32_t totalLevel = 0;			//totalLevel is added to every generated volume
+	uint32_t currentLevel = 0;		//totalLevel + tremolo
+	int32_t volume = 0;				//The currently active volume
 	
-	Bit32u attackAdd;			//Timers for the different states of the envelope
-	Bit32u decayAdd;
-	Bit32u releaseAdd;
-	Bit32u rateIndex;			//Current position of the evenlope
+	uint32_t attackAdd = 0;			//Timers for the different states of the envelope
+	uint32_t decayAdd = 0;
+	uint32_t releaseAdd = 0;
+	uint32_t rateIndex = 0;			//Current position of the envelope
 
-	Bit8u rateZero;				//Bits for the different states of the envelope having no changes
-	Bit8u keyOn;				//Bitmask of different values that can generate keyon
+	uint8_t rateZero = 0;				//Bits for the different states of the envelope having no changes
+	uint8_t keyOn = 0;				//Bitmask of different values that can generate keyon
 	//Registers, also used to check for changes
-	Bit8u reg20, reg40, reg60, reg80, regE0;
+	uint8_t reg20 = 0, reg40 = 0, reg60 = 0, reg80 = 0, regE0 = 0;
 	//Active part of the envelope we're in
-	Bit8u state;
+	uint8_t state = 0;
 	//0xff when tremolo is enabled
-	Bit8u tremoloMask;
+	uint8_t tremoloMask = 0;
 	//Strength of the vibrato
-	Bit8u vibStrength;
+	uint8_t vibStrength = 0;
 	//Keep track of the calculated KSR so we can check for changes
-	Bit8u ksr;
+	uint8_t ksr = 0;
 private:
-	void SetState( Bit8u s );
+	void SetState( uint8_t s );
 	void UpdateAttack( const Chip* chip );
 	void UpdateRelease( const Chip* chip );
 	void UpdateDecay( const Chip* chip );
@@ -130,22 +130,22 @@ public:
 	void UpdateRates( const Chip* chip );
 	void UpdateFrequency( );
 
-	void Write20( const Chip* chip, Bit8u val );
-	void Write40( const Chip* chip, Bit8u val );
-	void Write60( const Chip* chip, Bit8u val );
-	void Write80( const Chip* chip, Bit8u val );
-	void WriteE0( const Chip* chip, Bit8u val );
+	void Write20( const Chip* chip, uint8_t val );
+	void Write40( const Chip* chip, uint8_t val );
+	void Write60( const Chip* chip, uint8_t val );
+	void Write80( const Chip* chip, uint8_t val );
+	void WriteE0( const Chip* chip, uint8_t val );
 
 	bool Silent() const;
 	void Prepare( const Chip* chip );
 
-	void KeyOn( Bit8u mask);
-	void KeyOff( Bit8u mask);
+	void KeyOn( uint8_t mask);
+	void KeyOff( uint8_t mask);
 
 	template< State state>
 	Bits TemplateVolume( );
 
-	Bit32s RateForward( Bit32u add );
+	int32_t RateForward( uint32_t add );
 	Bitu ForwardWave();
 	Bitu ForwardVolume();
 
@@ -160,34 +160,34 @@ struct Channel {
 	inline Operator* Op( Bitu index ) {
 		return &( ( this + (index >> 1) )->op[ index & 1 ]);
 	}
-	SynthHandler synthHandler;
-	Bit32u chanData;		//Frequency/octave and derived values
-	Bit32s old[2];			//Old data for feedback
+	SynthHandler synthHandler = NULL;
+	uint32_t chanData = 0;		//Frequency/octave and derived values
+	int32_t old[2] = {0};			//Old data for feedback
 
-	Bit8u feedback;			//Feedback shift
-	Bit8u regB0;			//Register values to check for changes
-	Bit8u regC0;
+	uint8_t feedback = 0;			//Feedback shift
+	uint8_t regB0 = 0;			//Register values to check for changes
+	uint8_t regC0 = 0;
 	//This should correspond with reg104, bit 6 indicates a Percussion channel, bit 7 indicates a silent channel
-	Bit8u fourMask;
-	Bit8s maskLeft;		//Sign extended values for both channel's panning
-	Bit8s maskRight;
+	uint8_t fourMask = 0;
+	int8_t maskLeft = 0;		//Sign extended values for both channel's panning
+	int8_t maskRight = 0;
 
 	//Forward the channel data to the operators of the channel
-	void SetChanData( const Chip* chip, Bit32u data );
+	void SetChanData( const Chip* chip, uint32_t data );
 	//Change in the chandata, check for new values and if we have to forward to operators
-	void UpdateFrequency( const Chip* chip, Bit8u fourOp );
+	void UpdateFrequency( const Chip* chip, uint8_t fourOp );
 	void UpdateSynth(const Chip* chip);
-	void WriteA0( const Chip* chip, Bit8u val );
-	void WriteB0( const Chip* chip, Bit8u val );
-	void WriteC0( const Chip* chip, Bit8u val );
+	void WriteA0( const Chip* chip, uint8_t val );
+	void WriteB0( const Chip* chip, uint8_t val );
+	void WriteC0( const Chip* chip, uint8_t val );
 
 	//call this for the first channel
 	template< bool opl3Mode >
-	void GeneratePercussion( Chip* chip, Bit32s* output );
+	void GeneratePercussion( Chip* chip, int32_t* output );
 
 	//Generate blocks of data in specific modes
 	template<SynthMode mode>
-	Channel* BlockTemplate( Chip* chip, Bit32u samples, Bit32s* output );
+	Channel* BlockTemplate( Chip* chip, uint32_t samples, int32_t* output );
 	Channel();
 };
 
@@ -196,68 +196,70 @@ struct Chip {
 	Channel chan[18];
 
 	//This is used as the base counter for vibrato and tremolo
-	Bit32u lfoCounter;
-	Bit32u lfoAdd;
+	uint32_t lfoCounter = 0;
+	uint32_t lfoAdd = 0;
 
-	Bit32u noiseCounter;
-	Bit32u noiseAdd;
-	Bit32u noiseValue;
+	uint32_t noiseCounter = 0;
+	uint32_t noiseAdd = 0;
+	uint32_t noiseValue = 0;
 
 	//Frequency scales for the different multiplications
-	Bit32u freqMul[16];
+	uint32_t freqMul[16] = {0};
 	//Rates for decay and release for rate of this chip
-	Bit32u linearRates[76];
+	uint32_t linearRates[76] = {0};
 	//Best match attack rates for the rate of this chip
-	Bit32u attackRates[76];
+	uint32_t attackRates[76] = {0};
 
-	Bit8u reg104;
-	Bit8u reg08;
-	Bit8u reg04;
-	Bit8u regBD;
-	Bit8u vibratoIndex;
-	Bit8u tremoloIndex;
-	Bit8s vibratoSign;
-	Bit8u vibratoShift;
-	Bit8u tremoloValue;
-	Bit8u vibratoStrength;
-	Bit8u tremoloStrength;
+	uint8_t reg104 = 0;
+	uint8_t reg08 = 0;
+	uint8_t reg04 = 0;
+	uint8_t regBD = 0;
+	uint8_t vibratoIndex = 0;
+	uint8_t tremoloIndex = 0;
+	int8_t vibratoSign = 0;
+	uint8_t vibratoShift = 0;
+	uint8_t tremoloValue = 0;
+	uint8_t vibratoStrength = 0;
+	uint8_t tremoloStrength = 0;
 	//Mask for allowed wave forms
-	Bit8u waveFormMask;
+	uint8_t waveFormMask = 0;
 	//0 or -1 when enabled
-	Bit8s opl3Active;
+	int8_t opl3Active = 0;
 	//Running in opl3 mode
 	const bool opl3Mode;
 
 	//Return the maximum amount of samples before and LFO change
-	Bit32u ForwardLFO( Bit32u samples );
-	Bit32u ForwardNoise();
+	uint32_t ForwardLFO( uint32_t samples );
+	uint32_t ForwardNoise();
 
-	void WriteBD( Bit8u val );
-	void WriteReg(Bit32u reg, Bit8u val );
+	void WriteBD( uint8_t val );
+	void WriteReg(uint32_t reg, uint8_t val );
 
-	Bit32u WriteAddr( Bit32u port, Bit8u val );
+	uint32_t WriteAddr( uint32_t port, uint8_t val );
 
-	void GenerateBlock2( Bitu samples, Bit32s* output );
-	void GenerateBlock3( Bitu samples, Bit32s* output );
+	void GenerateBlock2( Bitu total, int32_t* output );
+	void GenerateBlock3( Bitu total, int32_t* output );
 
 	//Update the synth handlers in all channels
 	void UpdateSynths();
-	void Generate( Bit32u samples );
-	void Setup( Bit32u r );
+	void Generate( uint32_t samples );
+	void Setup( uint32_t rate );
 
 	Chip( bool opl3Mode );
 };
 
 struct Handler : public Adlib::Handler {
 	DBOPL::Chip chip;
-	virtual Bit32u WriteAddr( Bit32u port, Bit8u val );
-	virtual void WriteReg( Bit32u addr, Bit8u val );
-	virtual void Generate( MixerChannel* chan, Bitu samples );
-	virtual void Init( Bitu rate );
+	uint32_t WriteAddr( uint32_t port, uint8_t val ) override;
+	void WriteReg( uint32_t addr, uint8_t val ) override;
+	void Generate( MixerChannel* chan, Bitu samples ) override;
+	void Init( Bitu rate ) override;
+	void SaveState( std::ostream& stream ) override;
+	void LoadState( std::istream& stream ) override;
 
 	Handler(bool opl3Mode) : chip(opl3Mode) {
 	}
 };
 
 
-};		//Namespace
+}		//Namespace

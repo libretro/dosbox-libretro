@@ -20,11 +20,11 @@ static inline int conc2d(GetResult,SBPP)(PTYPE A, PTYPE B, PTYPE C, PTYPE D) {
 	const bool ac = (A==C);
 	const bool bc = (B==C);
 	const int x1 = ac;
-	const int y1 = (bc & !ac);
+	const int y1 = (bc && !ac);
 	const bool ad = (A==D);
 	const bool bd = (B==D);
 	const int x2 = ad;
-	const int y2 = (bd & !ad);
+	const int y2 = (bd && !ad);
 	const int x = x1+x2;
 	const int y = y1+y2;
 	static const int rmap[3][3] = {
@@ -35,15 +35,24 @@ static inline int conc2d(GetResult,SBPP)(PTYPE A, PTYPE B, PTYPE C, PTYPE D) {
 	return rmap[y][x];
 }
 
-inline void conc2d(Super2xSaI,SBPP)(PTYPE * line0, PTYPE * line1, const PTYPE * fc)
+inline void conc2d(Super2xSaI,SBPP)(PTYPE * line0, PTYPE * line1, const PTYPE * fcp1, const PTYPE * fc, const PTYPE * fcn1, const PTYPE * fcn2)
 {
+	(void)fcp1;
+	(void)fc;
+	(void)fcn1;
+	(void)fcn2;
+
+# if !defined(_MSC_VER) /* Microsoft C++ thinks this is a failed attempt at a function call---it's not */
+	(void)conc2d(Super2xSaI,SBPP);
+# endif
+
 	//--------------------------------------
 	if (C7 == C5 && C4 != C8) {
 		line1[1] = line0[1] = C7;
 	} else if (C4 == C8 && C7 != C5) {
 		line1[1] = line0[1] = C4;
 	} else if (C4 == C8 && C7 == C5) {
-		register int r = 0;
+		int r = 0;
 		r += conc2d(GetResult,SBPP)(C5,C4,C6,D1);
 		r += conc2d(GetResult,SBPP)(C5,C4,C3,C1);
 		r += conc2d(GetResult,SBPP)(C5,C4,D2,D5);
@@ -87,8 +96,13 @@ inline void conc2d(Super2xSaI,SBPP)(PTYPE * line0, PTYPE * line1, const PTYPE * 
 		line0[0] = C4;
 }
 
-inline void conc2d(SuperEagle,SBPP)(PTYPE * line0, PTYPE * line1, const PTYPE * fc)
+inline void conc2d(SuperEagle,SBPP)(PTYPE * line0, PTYPE * line1, const PTYPE * fcp1, const PTYPE * fc, const PTYPE * fcn1, const PTYPE * fcn2)
 {
+	(void)fcp1;
+	(void)fc;
+	(void)fcn1;
+	(void)fcn2;
+
 	// --------------------------------------
 	if (C4 != C8) {
 		if (C7 == C5) {
@@ -127,7 +141,7 @@ inline void conc2d(SuperEagle,SBPP)(PTYPE * line0, PTYPE * line1, const PTYPE * 
 				line1[0] = interp_w2(C7,C8,1U,1U);
 			}
 		} else {
-			register int r = 0;
+			int r = 0;
 			r += conc2d(GetResult,SBPP)(C5,C4,C6,D1);
 			r += conc2d(GetResult,SBPP)(C5,C4,C3,C1);
 			r += conc2d(GetResult,SBPP)(C5,C4,D2,D5);
@@ -147,8 +161,13 @@ inline void conc2d(SuperEagle,SBPP)(PTYPE * line0, PTYPE * line1, const PTYPE * 
 	}
 }
 
-inline void conc2d(_2xSaI,SBPP)(PTYPE * line0, PTYPE * line1, const PTYPE * fc)
+inline void conc2d(_2xSaI,SBPP)(PTYPE * line0, PTYPE * line1, const PTYPE * fcp1, const PTYPE * fc, const PTYPE * fcn1, const PTYPE * fcn2)
 {
+	(void)fcp1;
+	(void)fc;
+	(void)fcn1;
+	(void)fcn2;
+
 	if ((C4 == C8) && (C5 != C7)) {
 		if (((C4 == C1) && (C5 == D5)) ||
 			((C4 == C7) && (C4 == C2) && (C5 != C1) && (C5 == D3))) {
@@ -185,7 +204,7 @@ inline void conc2d(_2xSaI,SBPP)(PTYPE * line0, PTYPE * line1, const PTYPE * fc)
 			line1[0] = C4;
 			line1[1] = C4;
 		} else {
-			register int r = 0;
+			int r = 0;
 			r += conc2d(GetResult,SBPP)(C4,C5,C3,C1);
 			r -= conc2d(GetResult,SBPP)(C5,C4,D4,C2);
 			r -= conc2d(GetResult,SBPP)(C5,C4,C6,D1);

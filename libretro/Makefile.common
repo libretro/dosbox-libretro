@@ -1,122 +1,144 @@
-LIBRETRO_COMM_DIR := \
-	$(CORE_DIR)/libretro/deps/common
+# DOSBox-X sources for the libretro core (from src/*/Makefile.am; the
+# Windows, macOS and OS/2 only files, Direct3D, gamelink, the agent and the
+# libraries configure leaves out by default are not listed)
 
-LIBRETRO_SDL_DIR := \
-	$(CORE_DIR)/libretro/deps/embedded_sdl
+INCFLAGS += -I$(CORE_DIR)/libretro -I$(CORE_DIR)/include -I$(CORE_DIR)/src -I$(CORE_DIR)/vs/sdl/include -I$(CORE_DIR) \
+            -I$(CORE_DIR)/src/cpu -I$(CORE_DIR)/src/aviwriter \
+            -I$(CORE_DIR)/src/hardware/snd_pc98/sound -I$(CORE_DIR)/src/hardware/snd_pc98/common \
+            -I$(CORE_DIR)/src/hardware/snd_pc98/generic -I$(CORE_DIR)/src/hardware/snd_pc98/sound/getsnd \
+            -I$(CORE_DIR)/src/hardware/snd_pc98/x11 -I$(CORE_DIR)/src/hardware/snd_pc98/cbus \
+            -I$(CORE_DIR)/vs/libpng -I$(CORE_DIR)/vs/zlib \
+            -I$(CORE_DIR)/libretro/libretro-common/include
 
-ifeq ($(WITH_FAKE_SDL), 1)
-INCFLAGS += \
-	-I$(CORE_DIR)/libretro/src/fakesdl
-SOURCES_CXX += \
-	$(CORE_DIR)/libretro/src/fakesdl/SDL/SDL_endian.cpp \
-	$(CORE_DIR)/libretro/src/fakesdl/SDL/SDL_thread.cpp \
-	$(CORE_DIR)/libretro/src/fakesdl/SDL/SDL_timer.cpp
-endif
-
-# include flags
-INCFLAGS += \
-	-I$(CORE_DIR)/include \
-	-I$(CORE_DIR)/libretro \
-	-I$(CORE_DIR)/libretro/src \
-	-I$(CORE_DIR)/libretro/src/virtual_keyboard \
-	-I$(CORE_DIR)/src \
-	-I$(LIBRETRO_COMM_DIR)/include
-
-# common files
-SOURCES_CXX += \
-	$(CORE_DIR)/libretro/src/CoreOptionCategory.cpp \
-	$(CORE_DIR)/libretro/src/CoreOptionDefinition.cpp \
-	$(CORE_DIR)/libretro/src/CoreOptionValue.cpp \
-	$(CORE_DIR)/libretro/src/CoreOptions.cpp \
-	$(CORE_DIR)/libretro/src/disk_control.cpp \
-	$(CORE_DIR)/libretro/src/emu_thread.cpp \
-	$(CORE_DIR)/libretro/src/fake_timing.cpp \
-	$(CORE_DIR)/libretro/src/libretro.cpp \
-	$(CORE_DIR)/libretro/src/libretro_audio.cpp \
-	$(CORE_DIR)/libretro/src/libretro_core_options.cpp \
-	$(CORE_DIR)/libretro/src/libretro_gfx.cpp \
-	$(CORE_DIR)/libretro/src/libretro_input.cpp \
-	$(CORE_DIR)/libretro/src/automap.cpp \
-	$(CORE_DIR)/libretro/src/keyb2joypad.cpp \
-	$(CORE_DIR)/libretro/src/libretro_message.cpp \
-	$(CORE_DIR)/libretro/src/log.cpp \
-	$(CORE_DIR)/libretro/src/util.cpp \
-	$(CORE_DIR)/libretro/src/virtual_keyboard/libretro-graph.cpp \
-	$(CORE_DIR)/libretro/src/virtual_keyboard/libretro-vkbd.cpp \
+SOURCES_CXX := \
+	$(CORE_DIR)/src/dosbox.cpp \
+	$(CORE_DIR)/src/aviwriter/guid.cpp \
+	$(CORE_DIR)/src/aviwriter/ksdataformat.cpp \
+	$(CORE_DIR)/src/aviwriter/riff.cpp \
+	$(CORE_DIR)/src/aviwriter/riff_wav_writer.cpp \
+	$(CORE_DIR)/src/aviwriter/avi_rw_iobuf.cpp \
+	$(CORE_DIR)/src/aviwriter/avi_writer.cpp \
+	$(CORE_DIR)/src/builtin/dsxmenu_exe_pc98.cpp \
+	$(CORE_DIR)/src/builtin/dsxmenu_exe_pc.cpp \
+	$(CORE_DIR)/src/builtin/cwsdpmi_exe_pc98.cpp \
+	$(CORE_DIR)/src/builtin/cwsdpmi_exe.cpp \
+	$(CORE_DIR)/src/builtin/dos32a_exe.cpp \
+	$(CORE_DIR)/src/builtin/dos4gw_exe.cpp \
+	$(CORE_DIR)/src/builtin/hexmem16_exe.cpp \
+	$(CORE_DIR)/src/builtin/hexmem32_exe.cpp \
+	$(CORE_DIR)/src/builtin/debug_exe.cpp \
+	$(CORE_DIR)/src/builtin/replace_exe.cpp \
+	$(CORE_DIR)/src/builtin/sort_exe.cpp \
+	$(CORE_DIR)/src/builtin/move_exe.cpp \
+	$(CORE_DIR)/src/builtin/mem_com.cpp \
+	$(CORE_DIR)/src/builtin/find_exe.cpp \
+	$(CORE_DIR)/src/builtin/dosidle_exe.cpp \
+	$(CORE_DIR)/src/builtin/lastdriv_com.cpp \
+	$(CORE_DIR)/src/builtin/fc_exe.cpp \
+	$(CORE_DIR)/src/builtin/fcbs_com.cpp \
+	$(CORE_DIR)/src/builtin/files_com.cpp \
+	$(CORE_DIR)/src/builtin/print_com.cpp \
+	$(CORE_DIR)/src/builtin/xcopy_exe.cpp \
+	$(CORE_DIR)/src/builtin/append_exe.cpp \
+	$(CORE_DIR)/src/builtin/edit_com.cpp \
+	$(CORE_DIR)/src/builtin/diskcopy_exe.cpp \
+	$(CORE_DIR)/src/builtin/device_com.cpp \
+	$(CORE_DIR)/src/builtin/buffers_com.cpp \
+	$(CORE_DIR)/src/builtin/defrag_exe.cpp \
+	$(CORE_DIR)/src/builtin/fdisk_exe.cpp \
+	$(CORE_DIR)/src/builtin/format_exe.cpp \
+	$(CORE_DIR)/src/builtin/chkdsk_exe.cpp \
+	$(CORE_DIR)/src/builtin/ne2000bin.cpp \
+	$(CORE_DIR)/src/builtin/ipspatch.cpp \
+	$(CORE_DIR)/src/builtin/textutil.cpp \
+	$(CORE_DIR)/src/builtin/emsmagic.cpp \
+	$(CORE_DIR)/src/builtin/shutdown.cpp \
+	$(CORE_DIR)/src/builtin/ipsmake.cpp \
+	$(CORE_DIR)/src/builtin/glide2x.cpp \
+	$(CORE_DIR)/src/builtin/mpxplay.cpp \
+	$(CORE_DIR)/src/builtin/sys_com.cpp \
+	$(CORE_DIR)/src/builtin/28_com.cpp \
+	$(CORE_DIR)/src/builtin/50_com.cpp \
+	$(CORE_DIR)/src/builtin/25_com.cpp \
+	$(CORE_DIR)/src/builtin/cdplay.cpp \
+	$(CORE_DIR)/src/builtin/dosmid.cpp \
+	$(CORE_DIR)/src/builtin/eval.cpp \
+	$(CORE_DIR)/src/builtin/4dos.cpp \
+	$(CORE_DIR)/src/builtin/zip.cpp \
 	$(CORE_DIR)/src/cpu/callback.cpp \
-	$(CORE_DIR)/src/cpu/core_dyn_x86.cpp \
-	$(CORE_DIR)/src/cpu/core_dynrec.cpp \
 	$(CORE_DIR)/src/cpu/core_full.cpp \
-	$(CORE_DIR)/src/cpu/core_normal.cpp \
-	$(CORE_DIR)/src/cpu/core_prefetch.cpp \
 	$(CORE_DIR)/src/cpu/core_simple.cpp \
 	$(CORE_DIR)/src/cpu/cpu.cpp \
 	$(CORE_DIR)/src/cpu/flags.cpp \
 	$(CORE_DIR)/src/cpu/modrm.cpp \
 	$(CORE_DIR)/src/cpu/paging.cpp \
-	$(CORE_DIR)/src/dos/cdrom.cpp \
-	$(CORE_DIR)/src/dos/cdrom_aspi_win32.cpp \
-	$(CORE_DIR)/src/dos/cdrom_image.cpp \
-	$(CORE_DIR)/src/dos/cdrom_ioctl_win32.cpp \
+	$(CORE_DIR)/src/cpu/core_normal.cpp \
+	$(CORE_DIR)/src/cpu/core_normal_8086.cpp \
+	$(CORE_DIR)/src/cpu/core_normal_286.cpp \
+	$(CORE_DIR)/src/cpu/core_prefetch.cpp \
+	$(CORE_DIR)/src/cpu/core_dyn_x86.cpp \
+	$(CORE_DIR)/src/cpu/core_dynrec.cpp \
+	$(CORE_DIR)/src/cpu/mmx.cpp \
+	$(CORE_DIR)/src/cpu/core_prefetch_286.cpp \
+	$(CORE_DIR)/src/cpu/core_prefetch_8086.cpp \
+	$(CORE_DIR)/src/debug/debug.cpp \
+	$(CORE_DIR)/src/debug/debug_gui.cpp \
+	$(CORE_DIR)/src/debug/debug_disasm.cpp \
+	$(CORE_DIR)/src/debug/debug_mcp.cpp \
 	$(CORE_DIR)/src/dos/dos.cpp \
-	$(CORE_DIR)/src/dos/dos_classes.cpp \
 	$(CORE_DIR)/src/dos/dos_devices.cpp \
 	$(CORE_DIR)/src/dos/dos_execute.cpp \
 	$(CORE_DIR)/src/dos/dos_files.cpp \
 	$(CORE_DIR)/src/dos/dos_ioctl.cpp \
-	$(CORE_DIR)/src/dos/dos_keyboard_layout.cpp \
 	$(CORE_DIR)/src/dos/dos_memory.cpp \
 	$(CORE_DIR)/src/dos/dos_misc.cpp \
-	$(CORE_DIR)/src/dos/dos_mscdex.cpp \
+	$(CORE_DIR)/src/dos/dos_utf8names.cpp \
+	$(CORE_DIR)/src/dos/dos_classes.cpp \
 	$(CORE_DIR)/src/dos/dos_programs.cpp \
 	$(CORE_DIR)/src/dos/dos_tables.cpp \
+	$(CORE_DIR)/src/dos/drives.cpp \
+	$(CORE_DIR)/src/dos/drive_virtual.cpp \
+	$(CORE_DIR)/src/dos/drive_local.cpp \
 	$(CORE_DIR)/src/dos/drive_cache.cpp \
 	$(CORE_DIR)/src/dos/drive_fat.cpp \
-	$(CORE_DIR)/src/dos/drive_iso.cpp \
-	$(CORE_DIR)/src/dos/drive_local.cpp \
 	$(CORE_DIR)/src/dos/drive_overlay.cpp \
-	$(CORE_DIR)/src/dos/drive_dbp.cpp \
-	$(CORE_DIR)/src/dos/drive_memory.cpp \
-	$(CORE_DIR)/src/dos/drive_union.cpp \
-	$(CORE_DIR)/src/dos/drive_zip.cpp \
-	$(CORE_DIR)/src/dos/drive_virtual.cpp \
-	$(CORE_DIR)/src/dos/drives.cpp \
-	$(CORE_DIR)/src/dosbox.cpp \
+	$(CORE_DIR)/src/dos/drive_physfs.cpp \
+	$(CORE_DIR)/src/dos/drive_iso.cpp \
+	$(CORE_DIR)/src/dos/dos_mscdex.cpp \
+	$(CORE_DIR)/src/dos/dos_keyboard_layout.cpp \
+	$(CORE_DIR)/src/dos/cdrom.cpp \
+	$(CORE_DIR)/src/dos/cdrom_ioctl_linux.cpp \
+	$(CORE_DIR)/src/dos/cdrom_image.cpp \
+	$(CORE_DIR)/src/dos/eltorito.cpp \
 	$(CORE_DIR)/src/fpu/fpu.cpp \
-	$(CORE_DIR)/src/gui/midi.cpp \
-	$(CORE_DIR)/src/gui/midi_mt32.cpp \
+	$(CORE_DIR)/src/fpu/fpu_float80.cpp \
+	$(CORE_DIR)/src/fpu/fpu_helpers.cpp \
+	$(CORE_DIR)/src/gui/sdlmain_linux.cpp \
+	$(CORE_DIR)/src/gui/sdlmain.cpp \
+	$(CORE_DIR)/src/gui/sdl_mapper.cpp \
 	$(CORE_DIR)/src/gui/render.cpp \
 	$(CORE_DIR)/src/gui/render_scalers.cpp \
+	$(CORE_DIR)/src/gui/midi.cpp \
+	$(CORE_DIR)/src/gui/sdl_gui.cpp \
+	$(CORE_DIR)/src/gui/menu.cpp \
+	$(CORE_DIR)/src/gui/menu_callback.cpp \
+	$(CORE_DIR)/src/gui/bitop.cpp \
+	$(CORE_DIR)/src/gui/ptrop.cpp \
+	$(CORE_DIR)/src/gui/zipfile.cpp \
 	$(CORE_DIR)/src/hardware/adlib.cpp \
-	$(CORE_DIR)/src/hardware/cmos.cpp \
-	$(CORE_DIR)/src/hardware/dbopl.cpp \
-	$(CORE_DIR)/src/hardware/disney.cpp \
 	$(CORE_DIR)/src/hardware/dma.cpp \
 	$(CORE_DIR)/src/hardware/gameblaster.cpp \
-	$(CORE_DIR)/src/hardware/gus.cpp \
 	$(CORE_DIR)/src/hardware/hardware.cpp \
+	$(CORE_DIR)/src/hardware/imfc.cpp \
 	$(CORE_DIR)/src/hardware/iohandler.cpp \
 	$(CORE_DIR)/src/hardware/joystick.cpp \
 	$(CORE_DIR)/src/hardware/keyboard.cpp \
-	$(CORE_DIR)/src/hardware/mame/fmopl.cpp \
-	$(CORE_DIR)/src/hardware/mame/saa1099.cpp \
-	$(CORE_DIR)/src/hardware/mame/sn76496.cpp \
-	$(CORE_DIR)/src/hardware/mame/ymf262.cpp \
 	$(CORE_DIR)/src/hardware/memory.cpp \
 	$(CORE_DIR)/src/hardware/mixer.cpp \
-	$(CORE_DIR)/src/hardware/mpu401.cpp \
-	$(CORE_DIR)/src/hardware/nukedsc55.cpp \
-	$(CORE_DIR)/src/hardware/pci_bus.cpp \
 	$(CORE_DIR)/src/hardware/pcspeaker.cpp \
+	$(CORE_DIR)/src/hardware/pci_bus.cpp \
 	$(CORE_DIR)/src/hardware/pic.cpp \
 	$(CORE_DIR)/src/hardware/sblaster.cpp \
-	$(CORE_DIR)/src/hardware/serialport/directserial.cpp \
-	$(CORE_DIR)/src/hardware/serialport/libserial.cpp \
-	$(CORE_DIR)/src/hardware/serialport/misc_util.cpp \
-	$(CORE_DIR)/src/hardware/serialport/nullmodem.cpp \
-	$(CORE_DIR)/src/hardware/serialport/serialdummy.cpp \
-	$(CORE_DIR)/src/hardware/serialport/serialport.cpp \
-	$(CORE_DIR)/src/hardware/serialport/softmodem.cpp \
 	$(CORE_DIR)/src/hardware/tandy_sound.cpp \
 	$(CORE_DIR)/src/hardware/timer.cpp \
 	$(CORE_DIR)/src/hardware/vga.cpp \
@@ -125,140 +147,445 @@ SOURCES_CXX += \
 	$(CORE_DIR)/src/hardware/vga_dac.cpp \
 	$(CORE_DIR)/src/hardware/vga_draw.cpp \
 	$(CORE_DIR)/src/hardware/vga_gfx.cpp \
+	$(CORE_DIR)/src/hardware/vga_other.cpp \
 	$(CORE_DIR)/src/hardware/vga_memory.cpp \
 	$(CORE_DIR)/src/hardware/vga_misc.cpp \
-	$(CORE_DIR)/src/hardware/vga_other.cpp \
-	$(CORE_DIR)/src/hardware/vga_paradise.cpp \
-	$(CORE_DIR)/src/hardware/vga_s3.cpp \
 	$(CORE_DIR)/src/hardware/vga_seq.cpp \
-	$(CORE_DIR)/src/hardware/vga_tseng.cpp \
 	$(CORE_DIR)/src/hardware/vga_xga.cpp \
-	$(CORE_DIR)/src/ints/bios.cpp \
-	$(CORE_DIR)/src/ints/bios_disk.cpp \
-	$(CORE_DIR)/src/ints/bios_keyboard.cpp \
+	$(CORE_DIR)/src/hardware/vga_s3.cpp \
+	$(CORE_DIR)/src/hardware/vga_s3d.cpp \
+	$(CORE_DIR)/src/hardware/vga_tseng.cpp \
+	$(CORE_DIR)/src/hardware/vga_paradise.cpp \
+	$(CORE_DIR)/src/hardware/cmos.cpp \
+	$(CORE_DIR)/src/hardware/disney.cpp \
+	$(CORE_DIR)/src/hardware/pas.cpp \
+	$(CORE_DIR)/src/hardware/gus.cpp \
+	$(CORE_DIR)/src/hardware/mpu401.cpp \
+	$(CORE_DIR)/src/hardware/ipx.cpp \
+	$(CORE_DIR)/src/hardware/ipxserver.cpp \
+	$(CORE_DIR)/src/hardware/ne2000.cpp \
+	$(CORE_DIR)/src/hardware/hardopl.cpp \
+	$(CORE_DIR)/src/hardware/dbopl.cpp \
+	$(CORE_DIR)/src/hardware/innova.cpp \
+	$(CORE_DIR)/src/hardware/cs4231.cpp \
+	$(CORE_DIR)/src/hardware/emu8k.cpp \
+	$(CORE_DIR)/src/hardware/wss.cpp \
+	$(CORE_DIR)/src/hardware/dongle.cpp \
+	$(CORE_DIR)/src/hardware/voodoo.cpp \
+	$(CORE_DIR)/src/hardware/voodoo_interface.cpp \
+	$(CORE_DIR)/src/hardware/voodoo_emu.cpp \
+	$(CORE_DIR)/src/hardware/ps1_sound.cpp \
+	$(CORE_DIR)/src/hardware/ide.cpp \
+	$(CORE_DIR)/src/hardware/floppy.cpp \
+	$(CORE_DIR)/src/hardware/voodoo_vogl.cpp \
+	$(CORE_DIR)/src/hardware/voodoo_opengl.cpp \
+	$(CORE_DIR)/src/hardware/nukedopl.cpp \
+	$(CORE_DIR)/src/hardware/pc98.cpp \
+	$(CORE_DIR)/src/hardware/vga_pc98_gdc.cpp \
+	$(CORE_DIR)/src/hardware/vga_pc98_gdc_draw.cpp \
+	$(CORE_DIR)/src/hardware/vga_pc98_dac.cpp \
+	$(CORE_DIR)/src/hardware/vga_pc98_crtc.cpp \
+	$(CORE_DIR)/src/hardware/vga_pc98_cg.cpp \
+	$(CORE_DIR)/src/hardware/vga_pc98_egc.cpp \
+	$(CORE_DIR)/src/hardware/pc98_fm.cpp \
+	$(CORE_DIR)/src/hardware/glide.cpp \
+	$(CORE_DIR)/src/hardware/vga_ati.cpp \
+	$(CORE_DIR)/src/hardware/pc98_artic.cpp \
+	$(CORE_DIR)/src/hardware/8255.cpp \
+	$(CORE_DIR)/src/hardware/opl2board/opl2board.cpp \
+	$(CORE_DIR)/src/hardware/opl3duoboard/opl3duoboard.cpp \
+	$(CORE_DIR)/src/hardware/RetroWaveLib/RetroWave_DOSBoX.cpp \
+	$(CORE_DIR)/src/hardware/mame/fmopl.cpp \
+	$(CORE_DIR)/src/hardware/mame/saa1099.cpp \
+	$(CORE_DIR)/src/hardware/mame/sn76496.cpp \
+	$(CORE_DIR)/src/hardware/mame/ymdeltat.cpp \
+	$(CORE_DIR)/src/hardware/mame/ymf262.cpp \
+	$(CORE_DIR)/src/hardware/parport/parport.cpp \
+	$(CORE_DIR)/src/hardware/parport/directlpt.cpp \
+	$(CORE_DIR)/src/hardware/parport/extlpt.cpp \
+	$(CORE_DIR)/src/hardware/parport/printer.cpp \
+	$(CORE_DIR)/src/hardware/parport/printer_charmaps.cpp \
+	$(CORE_DIR)/src/hardware/parport/filelpt.cpp \
+	$(CORE_DIR)/src/hardware/parport/printer_redir.cpp \
+	$(CORE_DIR)/src/hardware/reSID/envelope.cpp \
+	$(CORE_DIR)/src/hardware/reSID/extfilt.cpp \
+	$(CORE_DIR)/src/hardware/reSID/filter.cpp \
+	$(CORE_DIR)/src/hardware/reSID/pot.cpp \
+	$(CORE_DIR)/src/hardware/reSID/sid.cpp \
+	$(CORE_DIR)/src/hardware/reSID/version.cpp \
+	$(CORE_DIR)/src/hardware/reSID/voice.cpp \
+	$(CORE_DIR)/src/hardware/reSID/wave.cpp \
+	$(CORE_DIR)/src/hardware/reSID/wave6581_PST.cpp \
+	$(CORE_DIR)/src/hardware/reSID/wave6581_PS_.cpp \
+	$(CORE_DIR)/src/hardware/reSID/wave6581_P_T.cpp \
+	$(CORE_DIR)/src/hardware/reSID/wave6581__ST.cpp \
+	$(CORE_DIR)/src/hardware/reSID/wave8580_PST.cpp \
+	$(CORE_DIR)/src/hardware/reSID/wave8580_PS_.cpp \
+	$(CORE_DIR)/src/hardware/reSID/wave8580_P_T.cpp \
+	$(CORE_DIR)/src/hardware/reSID/wave8580__ST.cpp \
+	$(CORE_DIR)/src/hardware/serialport/directserial.cpp \
+	$(CORE_DIR)/src/hardware/serialport/libserial.cpp \
+	$(CORE_DIR)/src/hardware/serialport/serialdummy.cpp \
+	$(CORE_DIR)/src/hardware/serialport/serialport.cpp \
+	$(CORE_DIR)/src/hardware/serialport/seriallog.cpp \
+	$(CORE_DIR)/src/hardware/serialport/softmodem.cpp \
+	$(CORE_DIR)/src/hardware/serialport/misc_util.cpp \
+	$(CORE_DIR)/src/hardware/serialport/nullmodem.cpp \
+	$(CORE_DIR)/src/hardware/serialport/serialmouse.cpp \
+	$(CORE_DIR)/src/hardware/serialport/serialfile.cpp \
+	$(CORE_DIR)/src/ints/mouse.cpp \
+	$(CORE_DIR)/src/ints/xms.cpp \
 	$(CORE_DIR)/src/ints/ems.cpp \
+	$(CORE_DIR)/src/ints/int_dosv.cpp \
 	$(CORE_DIR)/src/ints/int10.cpp \
 	$(CORE_DIR)/src/ints/int10_char.cpp \
 	$(CORE_DIR)/src/ints/int10_memory.cpp \
 	$(CORE_DIR)/src/ints/int10_misc.cpp \
 	$(CORE_DIR)/src/ints/int10_modes.cpp \
+	$(CORE_DIR)/src/ints/int10_vesa.cpp \
 	$(CORE_DIR)/src/ints/int10_pal.cpp \
 	$(CORE_DIR)/src/ints/int10_put_pixel.cpp \
-	$(CORE_DIR)/src/ints/int10_vesa.cpp \
 	$(CORE_DIR)/src/ints/int10_video_state.cpp \
 	$(CORE_DIR)/src/ints/int10_vptable.cpp \
-	$(CORE_DIR)/src/ints/mouse.cpp \
-	$(CORE_DIR)/src/ints/xms.cpp \
+	$(CORE_DIR)/src/ints/bios.cpp \
+	$(CORE_DIR)/src/ints/bios_disk.cpp \
+	$(CORE_DIR)/src/ints/bios_int13.cpp \
+	$(CORE_DIR)/src/ints/bios_vhd.cpp \
+	$(CORE_DIR)/src/ints/bios_keyboard.cpp \
+	$(CORE_DIR)/src/ints/qcow2_disk.cpp \
+	$(CORE_DIR)/src/ints/bios_memdisk.cpp \
+	$(CORE_DIR)/src/ints/pc98_lio.cpp \
+	$(CORE_DIR)/src/ints/imagedisk_d88.cpp \
+	$(CORE_DIR)/src/ints/imagedisk_emptydrive.cpp \
+	$(CORE_DIR)/src/ints/imagedisk_int13.cpp \
+	$(CORE_DIR)/src/ints/imagedisk_msdosblockdev.cpp \
+	$(CORE_DIR)/src/ints/imagedisk_nfd.cpp \
+	$(CORE_DIR)/src/ints/imagedisk_teledisk.cpp \
+	$(CORE_DIR)/src/ints/imagedisk_vfd.cpp \
+	$(CORE_DIR)/src/libs/gui_tk/gui_tk.cpp \
+	$(CORE_DIR)/src/libs/passthroughio/passthroughio.cpp \
+	$(CORE_DIR)/src/libs/zmbv/zmbv.cpp \
+	$(CORE_DIR)/src/misc/clipboard.cpp \
 	$(CORE_DIR)/src/misc/cross.cpp \
+	$(CORE_DIR)/src/misc/ethernet.cpp \
+	$(CORE_DIR)/src/misc/ethernet_pcap.cpp \
+	$(CORE_DIR)/src/misc/ethernet_slirp.cpp \
+	$(CORE_DIR)/src/misc/ethernet_ethnet.cpp \
+	$(CORE_DIR)/src/misc/ethernet_nothing.cpp \
+	$(CORE_DIR)/src/misc/localpipe.cpp \
 	$(CORE_DIR)/src/misc/messages.cpp \
 	$(CORE_DIR)/src/misc/programs.cpp \
 	$(CORE_DIR)/src/misc/setup.cpp \
 	$(CORE_DIR)/src/misc/support.cpp \
+	$(CORE_DIR)/src/misc/regionalloctracking.cpp \
+	$(CORE_DIR)/src/misc/savestates.cpp \
+	$(CORE_DIR)/src/misc/shiftjis.cpp \
+	$(CORE_DIR)/src/misc/iconvpp.cpp \
+	$(CORE_DIR)/src/misc/mkdir_p.cpp \
+	$(CORE_DIR)/src/monitor/monitor.cpp \
+	$(CORE_DIR)/src/output/output_opengl.cpp \
+	$(CORE_DIR)/src/output/output_surface.cpp \
+	$(CORE_DIR)/src/output/output_tools.cpp \
+	$(CORE_DIR)/src/output/output_tools_xbrz.cpp \
+	$(CORE_DIR)/src/output/output_ttf.cpp \
 	$(CORE_DIR)/src/shell/shell.cpp \
 	$(CORE_DIR)/src/shell/shell_batch.cpp \
 	$(CORE_DIR)/src/shell/shell_cmds.cpp \
-	$(CORE_DIR)/src/shell/shell_misc.cpp
+	$(CORE_DIR)/src/shell/shell_misc.cpp \
+	$(CORE_DIR)/libretro/libretro.cpp \
+	$(CORE_DIR)/libretro/libretro_vfs.cpp
 
+SOURCES_C := \
+	$(CORE_DIR)/src/gui/zipcrc.c \
+	$(CORE_DIR)/src/hardware/cqm.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/opngenc.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/opngeng.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/pcm86c.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/pcm86g.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/tms3631c.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/tms3631g.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/psggenc.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/psggeng.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/common/parts.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/generic/keydisp.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/adpcmc.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/adpcmg.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/rhythmc.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/sound.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/getsnd/getwave.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/getsnd/getsmix.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/getsnd/getsnd.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/x11/dosio.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/fmboard.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/soundrom.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/cbus/board86.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/cbus/pcm86io.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/sound/fmtimer.c \
+	$(CORE_DIR)/src/hardware/snd_pc98/cbus/board26k.c \
+	$(CORE_DIR)/src/hardware/RetroWaveLib/Board/OPL3.c \
+	$(CORE_DIR)/src/hardware/RetroWaveLib/Platform/Win32_SerialPort.c \
+	$(CORE_DIR)/src/hardware/RetroWaveLib/Platform/POSIX_SerialPort.c \
+	$(CORE_DIR)/src/hardware/RetroWaveLib/Platform/Linux_SPI.c \
+	$(CORE_DIR)/src/hardware/RetroWaveLib/Protocol/Serial.c \
+	$(CORE_DIR)/src/hardware/RetroWaveLib/RetroWave.c \
+	$(CORE_DIR)/src/hardware/esfmu/esfm.c \
+	$(CORE_DIR)/src/hardware/esfmu/esfm_registers.c \
+	$(CORE_DIR)/vs/sdl/src/SDL.c \
+	$(CORE_DIR)/vs/sdl/src/SDL_error.c \
+	$(CORE_DIR)/vs/sdl/src/SDL_fatal.c \
+	$(CORE_DIR)/vs/sdl/src/audio/SDL_audio.c \
+	$(CORE_DIR)/vs/sdl/src/audio/SDL_audiocvt.c \
+	$(CORE_DIR)/vs/sdl/src/audio/SDL_mixer.c \
+	$(CORE_DIR)/vs/sdl/src/audio/SDL_wave.c \
+	$(CORE_DIR)/vs/sdl/src/audio/dummy/SDL_dummyaudio.c \
+	$(CORE_DIR)/vs/sdl/src/cpuinfo/SDL_cpuinfo.c \
+	$(CORE_DIR)/vs/sdl/src/events/SDL_active.c \
+	$(CORE_DIR)/vs/sdl/src/events/SDL_events.c \
+	$(CORE_DIR)/vs/sdl/src/events/SDL_expose.c \
+	$(CORE_DIR)/vs/sdl/src/events/SDL_keyboard.c \
+	$(CORE_DIR)/vs/sdl/src/events/SDL_mouse.c \
+	$(CORE_DIR)/vs/sdl/src/events/SDL_quit.c \
+	$(CORE_DIR)/vs/sdl/src/events/SDL_resize.c \
+	$(CORE_DIR)/vs/sdl/src/file/SDL_rwops.c \
+	$(CORE_DIR)/vs/sdl/src/stdlib/SDL_getenv.c \
+	$(CORE_DIR)/vs/sdl/src/stdlib/SDL_iconv.c \
+	$(CORE_DIR)/vs/sdl/src/stdlib/SDL_malloc.c \
+	$(CORE_DIR)/vs/sdl/src/stdlib/SDL_qsort.c \
+	$(CORE_DIR)/vs/sdl/src/stdlib/SDL_stdlib.c \
+	$(CORE_DIR)/vs/sdl/src/stdlib/SDL_string.c \
+	$(CORE_DIR)/vs/sdl/src/thread/SDL_thread.c \
+	$(CORE_DIR)/vs/sdl/src/timer/SDL_timer.c \
+	$(CORE_DIR)/vs/sdl/src/joystick/SDL_joystick.c \
+	$(CORE_DIR)/vs/sdl/src/joystick/dummy/SDL_sysjoystick.c \
+	$(CORE_DIR)/vs/sdl/src/loadso/dummy/SDL_sysloadso.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_RLEaccel.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_blit.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_blit_0.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_blit_1.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_blit_A.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_blit_N.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_bmp.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_cursor.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_gamma.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_pixels.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_stretch.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_surface.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_video.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_yuv.c \
+	$(CORE_DIR)/vs/sdl/src/video/SDL_yuv_sw.c \
+	$(CORE_DIR)/vs/sdl/src/video/dummy/SDL_nullevents.c \
+	$(CORE_DIR)/vs/sdl/src/video/dummy/SDL_nullmouse.c \
+	$(CORE_DIR)/vs/sdl/src/video/dummy/SDL_nullvideo.c \
+	$(CORE_DIR)/libretro/libretro-common/libco/libco.c
+
+ifneq ($(findstring win,$(platform)),)
 SOURCES_C += \
-	$(CORE_DIR)/src/hardware/nukedopl.c
-
-ifeq ($(WITH_VOODOO), 1)
-	SOURCES_CXX += \
-		$(CORE_DIR)/src/hardware/voodoo.cpp \
-		$(CORE_DIR)/src/hardware/voodoo_emu.cpp \
-		$(CORE_DIR)/src/hardware/voodoo_interface.cpp \
-		$(CORE_DIR)/src/hardware/voodoo_opengl.cpp \
-		$(CORE_DIR)/src/hardware/voodoo_vogl.cpp
-endif
-
-ifneq ($(WITH_FAKE_SDL), 1)
-	ifeq ($(WITH_IPX), 1)
-	SOURCES_CXX += \
-		$(CORE_DIR)/src/hardware/ipx.cpp \
-		$(CORE_DIR)/src/hardware/ipxserver.cpp
-	endif
-endif
-
-ifeq ($(WITH_ALSA_MIDI), 1)
-	SOURCES_CXX += \
-		$(CORE_DIR)/libretro/src/midi_alsa.cpp
-endif
-ifeq ($(platform), win)
-	SOURCES_CXX += \
-		$(CORE_DIR)/libretro/src/midi_win32.cpp
-endif
-
-ifeq ($(WITH_BASSMIDI), 1)
-	SOURCES_CXX += $(CORE_DIR)/libretro/src/midi_bassmidi.cpp
-endif
-
-ifeq ($(WITH_FLUIDSYNTH), 1)
-	SOURCES_CXX += $(CORE_DIR)/libretro/src/midi_fluidsynth.cpp
-endif
-
-ifeq ($(WITH_SDL_SOUND_WRAPPER), 1)
-	INCFLAGS += \
-		-I$(CORE_DIR)/libretro/deps/SDL_audiolib/3rdparty/dr_libs \
-		-I$(CORE_DIR)/libretro/deps/SDL_audiolib/3rdparty/speex_resampler \
-		-I$(CORE_DIR)/libretro/deps/SDL_audiolib/include \
-		-I$(CORE_DIR)/libretro/deps/SDL_audiolib/src \
-		-I$(CORE_DIR)/libretro/src/sdl_sound_wrapper
-
-	COMMONFLAGS += \
-		-DAULIB_STATIC_DEFINE \
-		-DOUTSIDE_SPEEX \
-		-DRANDOM_PREFIX=SDL_audiolib \
-		-DSPX_RESAMPLE_EXPORT=
-
-	SOURCES_C += \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/3rdparty/speex_resampler/resample.c \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/dr_flac.c \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/dr_wav.c \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/missing/sdl_load_file_rw.c \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/missing/sdl_rwsize.c
-
-	SOURCES_CXX += \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/Decoder.cpp \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/DecoderDrflac.cpp \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/DecoderDrwav.cpp \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/DecoderMpg123.cpp \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/DecoderOpus.cpp \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/DecoderVorbis.cpp \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/Resampler.cpp \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/ResamplerSpeex.cpp \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/Stream.cpp \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/aulib.cpp \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/sampleconv.cpp \
-		$(CORE_DIR)/libretro/deps/SDL_audiolib/src/stream_p.cpp \
-		$(CORE_DIR)/libretro/src/sdl_sound_wrapper/SDL_sound.cpp
-endif
-
+	$(CORE_DIR)/vs/sdl/src/thread/win32/SDL_sysmutex.c \
+	$(CORE_DIR)/vs/sdl/src/thread/win32/SDL_syssem.c \
+	$(CORE_DIR)/vs/sdl/src/thread/win32/SDL_systhread.c \
+	$(CORE_DIR)/vs/sdl/src/thread/generic/SDL_syscond.c \
+	$(CORE_DIR)/vs/sdl/src/timer/win32/SDL_systimer.c
+else
 SOURCES_C += \
-	$(LIBRETRO_COMM_DIR)/compat/compat_strcasestr.c \
-	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
-	$(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c \
-	$(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
-	$(LIBRETRO_COMM_DIR)/file/file_path.c \
-	$(LIBRETRO_COMM_DIR)/streams/file_stream.c \
-	$(LIBRETRO_COMM_DIR)/string/stdstring.c \
-	$(LIBRETRO_COMM_DIR)/time/rtime.c \
-	$(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
-
-# dynarec flags
-ifeq ($(WITH_DYNAREC), arm)
-	COMMONFLAGS += -DC_DYNREC -DC_TARGETCPU="ARMV7LE"
-else ifeq ($(WITH_DYNAREC), arm64)
-	COMMONFLAGS += -DC_DYNREC -DC_TARGETCPU="ARMV8LE"
-else ifeq ($(WITH_DYNAREC), oldarm)
-	COMMONFLAGS += -DC_DYNREC -DC_TARGETCPU="ARMV4LE"
-else ifeq ($(WITH_DYNAREC), x86_64)
-	COMMONFLAGS += -DC_DYNAMIC_X86 -DC_TARGETCPU="X86_64"
-else ifeq ($(WITH_DYNAREC), x86)
-	COMMONFLAGS += -DC_DYNAMIC_X86 -DC_TARGETCPU="X86"
-else ifeq ($(WITH_DYNAREC), x86_generic)
-	COMMONFLAGS += -DC_DYNREC -DC_TARGETCPU="X86"
-else ifeq ($(WITH_DYNAREC), ppc)
-	COMMONFLAGS += -DC_DYNREC -DC_TARGETCPU="POWERPC"
-else ifeq ($(WITH_DYNAREC), mips)
-	COMMONFLAGS += -DC_DYNREC=0 -DC_TARGETCPU="MIPSEL"
+	$(CORE_DIR)/vs/sdl/src/thread/pthread/SDL_syscond.c \
+	$(CORE_DIR)/vs/sdl/src/thread/pthread/SDL_sysmutex.c \
+	$(CORE_DIR)/vs/sdl/src/thread/pthread/SDL_syssem.c \
+	$(CORE_DIR)/vs/sdl/src/thread/pthread/SDL_systhread.c \
+	$(CORE_DIR)/vs/sdl/src/timer/unix/SDL_systimer.c
 endif
+
+# libpng and zlib, built in
+SOURCES_C += \
+	$(CORE_DIR)/vs/libpng/png.c \
+	$(CORE_DIR)/vs/libpng/pngerror.c \
+	$(CORE_DIR)/vs/libpng/pngget.c \
+	$(CORE_DIR)/vs/libpng/pngmem.c \
+	$(CORE_DIR)/vs/libpng/pngpread.c \
+	$(CORE_DIR)/vs/libpng/pngread.c \
+	$(CORE_DIR)/vs/libpng/pngrio.c \
+	$(CORE_DIR)/vs/libpng/pngrtran.c \
+	$(CORE_DIR)/vs/libpng/pngrutil.c \
+	$(CORE_DIR)/vs/libpng/pngset.c \
+	$(CORE_DIR)/vs/libpng/pngtrans.c \
+	$(CORE_DIR)/vs/libpng/pngwio.c \
+	$(CORE_DIR)/vs/libpng/pngwrite.c \
+	$(CORE_DIR)/vs/libpng/pngwtran.c \
+	$(CORE_DIR)/vs/libpng/pngwutil.c \
+	$(CORE_DIR)/vs/zlib/adler32.c \
+	$(CORE_DIR)/vs/zlib/compress.c \
+	$(CORE_DIR)/vs/zlib/crc32.c \
+	$(CORE_DIR)/vs/zlib/deflate.c \
+	$(CORE_DIR)/vs/zlib/gzclose.c \
+	$(CORE_DIR)/vs/zlib/gzlib.c \
+	$(CORE_DIR)/vs/zlib/gzread.c \
+	$(CORE_DIR)/vs/zlib/gzwrite.c \
+	$(CORE_DIR)/vs/zlib/infback.c \
+	$(CORE_DIR)/vs/zlib/inffast.c \
+	$(CORE_DIR)/vs/zlib/inflate.c \
+	$(CORE_DIR)/vs/zlib/inftrees.c \
+	$(CORE_DIR)/vs/zlib/trees.c \
+	$(CORE_DIR)/vs/zlib/uncompr.c \
+	$(CORE_DIR)/vs/zlib/zutil.c
+
+# Opus, Ogg and SpeexDSP (src/libs/decoders/internal), for CD audio tracks
+SOURCES_C += \
+	$(CORE_DIR)/src/libs/decoders/internal/ogg/bitwise.c \
+	$(CORE_DIR)/src/libs/decoders/internal/ogg/framing.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opusfile/http.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opusfile/info.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opusfile/internal.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opusfile/opusfile.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opusfile/stream.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opusfile/wincerts.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/bands.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/celt.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/celt_decoder.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/celt_encoder.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/celt_lpc.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/cwrs.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/entcode.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/entdec.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/entenc.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/kiss_fft.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/laplace.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/mathops.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/mdct.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/modes.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/pitch.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/quant_bands.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/rate.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/celt/vq.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/A2NLSF.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/ana_filt_bank_1.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/biquad_alt.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/bwexpander.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/bwexpander_32.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/check_control_input.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/CNG.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/code_signs.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/control_audio_bandwidth.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/control_codec.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/control_SNR.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/debug_silk.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/decoder_set_fs.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/decode_core.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/decode_frame.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/decode_indices.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/decode_parameters.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/decode_pitch.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/decode_pulses.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/dec_API.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/encode_indices.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/encode_pulses.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/enc_API.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/apply_sine_window_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/autocorrelation_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/burg_modified_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/bwexpander_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/corrMatrix_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/encode_frame_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/energy_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/find_LPC_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/find_LTP_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/find_pitch_lags_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/find_pred_coefs_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/inner_product_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/k2a_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/LPC_analysis_filter_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/LPC_inv_pred_gain_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/LTP_analysis_filter_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/LTP_scale_ctrl_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/noise_shape_analysis_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/pitch_analysis_core_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/process_gains_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/regularize_correlations_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/residual_energy_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/scale_copy_vector_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/scale_vector_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/schur_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/sort_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/warped_autocorrelation_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/float/wrappers_FLP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/gain_quant.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/HP_variable_cutoff.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/init_decoder.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/init_encoder.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/inner_prod_aligned.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/interpolate.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/lin2log.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/log2lin.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/LPC_analysis_filter.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/LPC_fit.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/LPC_inv_pred_gain.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/LP_variable_cutoff.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/NLSF2A.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/NLSF_decode.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/NLSF_del_dec_quant.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/NLSF_encode.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/NLSF_stabilize.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/NLSF_unpack.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/NLSF_VQ.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/NLSF_VQ_weights_laroia.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/NSQ.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/NSQ_del_dec.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/pitch_est_tables.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/PLC.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/process_NLSFs.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/quant_LTP_gains.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/resampler.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/resampler_down2.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/resampler_down2_3.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/resampler_private_AR2.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/resampler_private_down_FIR.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/resampler_private_IIR_FIR.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/resampler_private_up2_HQ.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/resampler_rom.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/shell_coder.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/sigm_Q15.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/sort.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/stereo_decode_pred.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/stereo_encode_pred.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/stereo_find_predictor.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/stereo_LR_to_MS.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/stereo_MS_to_LR.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/stereo_quant_pred.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/sum_sqr_shift.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/tables_gain.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/tables_LTP.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/tables_NLSF_CB_NB_MB.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/tables_NLSF_CB_WB.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/tables_other.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/tables_pitch_lag.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/tables_pulses_per_block.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/table_LSF_cos.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/VAD.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/silk/VQ_WMat_EC.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/analysis.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/mapping_matrix.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/mlp.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/mlp_data.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/opussrc.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/opus_decoder.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/opus_encoder.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/opus_multistream.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/opus_multistream_decoder.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/opus_multistream_encoder.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/opus_projection_decoder.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/opus_projection_encoder.c \
+	$(CORE_DIR)/src/libs/decoders/internal/opus/src/repacketizer.c \
+	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/buffer.c \
+	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/fftwrap.c \
+	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/filterbank.c \
+	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/jitter.c \
+	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/kiss_fftr.c \
+	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/kiss_fft_speex.c \
+	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/mdf.c \
+	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/preprocess.c \
+	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/resample.c \
+	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/scal.c \
+	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/smallft.c
+
+# SDL 1.2 CD-ROM API, with no drives
+SOURCES_C += \
+	$(CORE_DIR)/vs/sdl/src/cdrom/SDL_cdrom.c \
+	$(CORE_DIR)/vs/sdl/src/cdrom/dummy/SDL_syscdrom.c

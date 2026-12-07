@@ -21,17 +21,16 @@
 	Probably still some bugs left in here.
 */
 
-#include "dosbox.h"
 #include "cpu.h"
 #include "lazyflags.h"
-#include "pic.h"
+#include "logging.h"
 
 LazyFlags lflags;
 
 /* CF     Carry Flag -- Set on high-order bit carry or borrow; cleared
           otherwise.
 */
-Bit32u get_CF(void) {
+uint32_t get_CF(void) {
 
 	switch (lflags.type) {
 	case t_UNKNOWN:
@@ -92,11 +91,11 @@ Bit32u get_CF(void) {
 	case t_DSHRd:
 		return (lf_var1d >> (lf_var2b - 1)) & 1;
 	case t_SARb:
-		return (((Bit8s) lf_var1b) >> (lf_var2b - 1)) & 1;
+		return (((int8_t) lf_var1b) >> (lf_var2b - 1)) & 1;
 	case t_SARw:
-		return (((Bit16s) lf_var1w) >> (lf_var2b - 1)) & 1;
+		return (((int16_t) lf_var1w) >> (lf_var2b - 1)) & 1;
 	case t_SARd:
-		return (((Bit32s) lf_var1d) >> (lf_var2b - 1)) & 1;
+		return (((int32_t) lf_var1d) >> (lf_var2b - 1)) & 1;
 	case t_NEGb:
 		return lf_var1b;
 	case t_NEGw:
@@ -119,7 +118,7 @@ Bit32u get_CF(void) {
 	case t_DIV:
 		return false;	/* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_CF Unknown %" sBitfs(d),lflags.type);
+		LOG(LOG_CPU,LOG_ERROR)("get_CF Unknown %d",(int)lflags.type);
 	}
 	return 0;
 }
@@ -128,7 +127,7 @@ Bit32u get_CF(void) {
             four bits of   AL; cleared otherwise. Used for decimal
             arithmetic.
 */
-Bit32u get_AF(void) {
+uint32_t get_AF(void) {
 	Bitu type=lflags.type;
 	switch (type) {
 	case t_UNKNOWN:
@@ -201,7 +200,7 @@ Bit32u get_AF(void) {
 	case t_MUL:
 		return false;			          /* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_AF Unknown %" sBitfs(d),lflags.type);
+		LOG(LOG_CPU,LOG_ERROR)("get_AF Unknown %d",(int)lflags.type);
 	}
 	return 0;
 }
@@ -209,7 +208,7 @@ Bit32u get_AF(void) {
 /* ZF     Zero Flag -- Set if result is zero; cleared otherwise.
 */
 
-Bit32u get_ZF(void) {
+uint32_t get_ZF(void) {
 	Bitu type=lflags.type;
 	switch (type) {
 	case t_UNKNOWN:
@@ -270,14 +269,14 @@ Bit32u get_ZF(void) {
 	case t_MUL:
 		return false;		/* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_ZF Unknown %" sBitfs(d),lflags.type);
+		LOG(LOG_CPU,LOG_ERROR)("get_ZF Unknown %d",(int)lflags.type);
 	}
 	return false;
 }
 /* SF     Sign Flag -- Set equal to high-order bit of result (0 is
             positive, 1 if negative).
 */
-Bit32u get_SF(void) {
+uint32_t get_SF(void) {
 	Bitu type=lflags.type;
 	switch (type) {
 	case t_UNKNOWN:
@@ -338,12 +337,12 @@ Bit32u get_SF(void) {
 	case t_MUL:
 		return false;	/* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_SF Unknown %" sBitfs(d),lflags.type);
+		LOG(LOG_CPU,LOG_ERROR)("get_SF Unknown %d",(int)lflags.type);
 	}
 	return false;
 
 }
-Bit32u get_OF(void) {
+uint32_t get_OF(void) {
 	Bitu type=lflags.type;
 	switch (type) {
 	case t_UNKNOWN:
@@ -426,12 +425,15 @@ Bit32u get_OF(void) {
 	case t_DIV:
 		return false;		/* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_OF Unkown %" sBitfs(d),lflags.type);
+		LOG(LOG_CPU,LOG_ERROR)("get_OF Unknown %d",(int)lflags.type);
 	}
 	return false;
 }
 
-Bit16u parity_lookup[256] = {
+#define PARITY16(x)  (parity_lookup[((x)>>8)&0xff]^parity_lookup[(x)&0xff]^FLAG_PF)
+#define PARITY32(x)  (PARITY16((x)&0xffff)^PARITY16(((x)>>16)&0xffff)^FLAG_PF)
+
+uint16_t parity_lookup[256] = {
   FLAG_PF, 0, 0, FLAG_PF, 0, FLAG_PF, FLAG_PF, 0, 0, FLAG_PF, FLAG_PF, 0, FLAG_PF, 0, 0, FLAG_PF,
   0, FLAG_PF, FLAG_PF, 0, FLAG_PF, 0, 0, FLAG_PF, FLAG_PF, 0, 0, FLAG_PF, 0, FLAG_PF, FLAG_PF, 0,
   0, FLAG_PF, FLAG_PF, 0, FLAG_PF, 0, 0, FLAG_PF, FLAG_PF, 0, 0, FLAG_PF, 0, FLAG_PF, FLAG_PF, 0,
@@ -450,13 +452,33 @@ Bit16u parity_lookup[256] = {
   FLAG_PF, 0, 0, FLAG_PF, 0, FLAG_PF, FLAG_PF, 0, 0, FLAG_PF, FLAG_PF, 0, FLAG_PF, 0, 0, FLAG_PF
   };
 
-Bit32u get_PF(void) {
+uint32_t get_PF(void) {
 	switch (lflags.type) {
 	case t_UNKNOWN:
 		return GETFLAG(PF);
+	case t_XORd:
+	case t_ADDd:
+	case t_SUBd:
+	case t_ANDd:
+	case t_ADCd:
+	case t_SHRd:
+	case t_SHLd:
+	case t_SARd:
+	case t_ORd:
+		return	PARITY32(lf_resd);
+	case t_XORw:
+	case t_ADDw:
+	case t_SUBw:
+	case t_ANDw:
+	case t_ADCw:
+	case t_SHRw:
+	case t_SHLw:
+	case t_SARw:
+	case t_ORw:
+		return	PARITY16(lf_resw);
 	default:
 		return	(parity_lookup[lf_resb]);
-	};
+	}
 	return 0;
 }
 
@@ -481,15 +503,15 @@ Bitu FillFlags(void) {
 
 #define DOFLAG_PF	reg_flags=(reg_flags & ~FLAG_PF) | parity_lookup[lf_resb];
 
-#define DOFLAG_AF	reg_flags=(reg_flags & ~FLAG_AF) | (((lf_var1b ^ lf_var2b) ^ lf_resb) & 0x10);
+#define DOFLAG_AF	reg_flags=(reg_flags & ~FLAG_AF) | (((lf_var1b ^ lf_var2b) ^ lf_resb) & 0x10U);
 
 #define DOFLAG_ZFb	SETFLAGBIT(ZF,lf_resb==0);
 #define DOFLAG_ZFw	SETFLAGBIT(ZF,lf_resw==0);
 #define DOFLAG_ZFd	SETFLAGBIT(ZF,lf_resd==0);
 
-#define DOFLAG_SFb	reg_flags=(reg_flags & ~FLAG_SF) | ((lf_resb & 0x80) >> 0);
-#define DOFLAG_SFw	reg_flags=(reg_flags & ~FLAG_SF) | ((lf_resw & 0x8000) >> 8);
-#define DOFLAG_SFd	reg_flags=(reg_flags & ~FLAG_SF) | ((lf_resd & 0x80000000) >> 24);
+#define DOFLAG_SFb	reg_flags=(reg_flags & ~FLAG_SF) | ((lf_resb & 0x80U) >> 0U);
+#define DOFLAG_SFw	reg_flags=(reg_flags & ~FLAG_SF) | ((lf_resw & 0x8000U) >> 8U);
+#define DOFLAG_SFd	reg_flags=(reg_flags & ~FLAG_SF) | ((lf_resd & 0x80000000U) >> 24U);
 
 #define SETCF(NEWBIT) reg_flags=(reg_flags & ~FLAG_CF)|(NEWBIT);
 
@@ -690,7 +712,7 @@ Bitu FillFlags(void) {
 		else SET_FLAG(CF,(lf_var1b >> (8-lf_var2b)) & 1);
 		DOFLAG_ZFb;
 		DOFLAG_SFb;
-		SET_FLAG(OF,(lf_resb ^ lf_var1b) & 0x80);
+		SET_FLAG(OF,((unsigned int)lf_resb >> 7U) ^ GETFLAG(CF)); /* MSB of result XOR CF. WARNING: This only works because FLAGS_CF == 1 */
 		DOFLAG_PF;
 		SET_FLAG(AF,(lf_var2b&0x1f));
 		break;
@@ -699,7 +721,7 @@ Bitu FillFlags(void) {
 		else SET_FLAG(CF,(lf_var1w >> (16-lf_var2b)) & 1);
 		DOFLAG_ZFw;
 		DOFLAG_SFw;
-		SET_FLAG(OF,(lf_resw ^ lf_var1w) & 0x8000);
+		SET_FLAG(OF,((unsigned int)lf_resw >> 15U) ^ GETFLAG(CF)); /* MSB of result XOR CF. WARNING: This only works because FLAGS_CF == 1 */
 		DOFLAG_PF;
 		SET_FLAG(AF,(lf_var2w&0x1f));
 		break;
@@ -707,7 +729,7 @@ Bitu FillFlags(void) {
 		SET_FLAG(CF,(lf_var1d >> (32 - lf_var2b)) & 1);
 		DOFLAG_ZFd;
 		DOFLAG_SFd;
-		SET_FLAG(OF,(lf_resd ^ lf_var1d) & 0x80000000);
+		SET_FLAG(OF,((unsigned int)lf_resd >> 31U) ^ GETFLAG(CF)); /* MSB of result XOR CF. WARNING: This only works because FLAGS_CF == 1 */
 		DOFLAG_PF;
 		SET_FLAG(AF,(lf_var2d&0x1f));
 		break;
@@ -775,7 +797,7 @@ Bitu FillFlags(void) {
 
 
 	case t_SARb:
-		SET_FLAG(CF,(((Bit8s) lf_var1b) >> (lf_var2b - 1)) & 1);
+		SET_FLAG(CF,(((int8_t) lf_var1b) >> (lf_var2b - 1)) & 1);
 		DOFLAG_ZFb;
 		DOFLAG_SFb;
 		SET_FLAG(OF,false);
@@ -783,7 +805,7 @@ Bitu FillFlags(void) {
 		SET_FLAG(AF,(lf_var2b&0x1f));
 		break;
 	case t_SARw:
-		SET_FLAG(CF,(((Bit16s) lf_var1w) >> (lf_var2b - 1)) & 1);
+		SET_FLAG(CF,(((int16_t) lf_var1w) >> (lf_var2b - 1)) & 1);
 		DOFLAG_ZFw;
 		DOFLAG_SFw;
 		SET_FLAG(OF,false);
@@ -791,7 +813,7 @@ Bitu FillFlags(void) {
 		SET_FLAG(AF,(lf_var2w&0x1f));
 		break;
 	case t_SARd:
-		SET_FLAG(CF,(((Bit32s) lf_var1d) >> (lf_var2b - 1)) & 1);
+		SET_FLAG(CF,(((int32_t) lf_var1d) >> (lf_var2b - 1)) & 1);
 		DOFLAG_ZFd;
 		DOFLAG_SFd;
 		SET_FLAG(OF,false);
@@ -874,7 +896,7 @@ Bitu FillFlags(void) {
 		break;
 
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("Unhandled flag type %" sBitfs(d),lflags.type);
+		LOG(LOG_CPU,LOG_ERROR)("Unhandled flag type %d",(int)lflags.type);
 		return 0;
 	}
 	lflags.type=t_UNKNOWN;
@@ -1175,7 +1197,7 @@ void FillFlagsNoCFOF(void) {
 		break;
 
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("Unhandled flag type %" sBitfs(d),lflags.type);
+		LOG(LOG_CPU,LOG_ERROR)("Unhandled flag type %d",(int)lflags.type);
 		break;
 	}
 	lflags.type=t_UNKNOWN;
@@ -1186,3 +1208,16 @@ void DestroyConditionFlags(void) {
 }
 
 #endif
+
+// save state support
+void POD_Save_CPU_Flags( std::ostream& stream )
+{
+	// - pure data
+	WRITE_POD( &lflags, lflags );
+}
+
+void POD_Load_CPU_Flags( std::istream& stream )
+{
+	// - pure data
+	READ_POD( &lflags, lflags );
+}

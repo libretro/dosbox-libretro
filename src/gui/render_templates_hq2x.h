@@ -85,12 +85,21 @@
 #define RGBtoYUV(c) _RGBtoYUV[c]
 #endif
 
-inline void conc2d(Hq2x,SBPP)(PTYPE * line0, PTYPE * line1, const PTYPE * fc)
+inline void conc2d(Hq2x,SBPP)(PTYPE * line0, PTYPE * line1, const PTYPE * fcp1, const PTYPE * fc, const PTYPE * fcn1, const PTYPE * fcn2)
 {
-	if (_RGBtoYUV == 0) conc2d(InitLUTs,SBPP)();
+# if !defined(_MSC_VER) /* Microsoft C++ thinks this is a failed attempt at a function call---it's not */
+	(void)conc2d(Hq2x,SBPP);
+# endif
 
-	Bit32u pattern = 0;
-	const Bit32u YUV4 = RGBtoYUV(C4);
+	(void)fcp1;
+	(void)fc;
+	(void)fcn1;
+	(void)fcn2;
+
+	if (!_RGBtoYUV) conc2d(InitLUTs,SBPP)();
+
+	uint32_t pattern = 0;
+	const uint32_t YUV4 = RGBtoYUV(C4);
 	if (C4 != C0 && diffYUV(YUV4, RGBtoYUV(C0))) pattern |= 0x0001;
 	if (C4 != C1 && diffYUV(YUV4, RGBtoYUV(C1))) pattern |= 0x0002;
 	if (C4 != C2 && diffYUV(YUV4, RGBtoYUV(C2))) pattern |= 0x0004;

@@ -20,27 +20,17 @@
 #ifndef DOSBOX_MIDI_H
 #define DOSBOX_MIDI_H
 
-#ifndef DOSBOX_DOSBOX_H
-#include "dosbox.h"
-#endif
-
-#ifndef DOSBOX_PROGRAMS_H
 #include "programs.h"
-#endif
 
 class MidiHandler {
 public:
 	MidiHandler();
-	virtual bool Open(const char * /*conf*/) { 
-		LOG_MSG("No working midi device found/selected! Please check your settings and/or compilation environment.");
-		return true; 
-	};
+	virtual bool Open(const char * /*conf*/) { return true; };
 	virtual void Close(void) {};
-	void HaltSequence();
-	virtual void PlayMsg(Bit8u * /*msg*/) {};
-	virtual void PlaySysex(Bit8u * /*sysex*/,Bitu /*len*/) {};
+	virtual void PlayMsg(uint8_t * /*msg*/) {};
+	virtual void PlaySysex(uint8_t * /*sysex*/,Bitu /*len*/) {};
 	virtual const char * GetName(void) { return "none"; };
-	virtual void ListAll(Program * base) {};
+	virtual void ListAll(Program * /*base*/) {};
 	virtual ~MidiHandler() { };
 	MidiHandler * next;
 };
@@ -48,21 +38,27 @@ public:
 
 #define SYSEX_SIZE 8192
 struct DB_Midi {
-	Bitu status;
-	Bitu cmd_len;
-	Bitu cmd_pos;
-	Bit8u cmd_buf[8];
-	Bit8u rt_buf[8];
-	struct {
-		Bit8u buf[SYSEX_SIZE];
-		Bitu used;
-		Bitu delay;
-		Bit32u start;
+	Bitu status = 0;
+	Bitu cmd_len = 0;
+	Bitu cmd_pos = 0;
+    uint8_t cmd_buf[8] = {};
+    uint8_t rt_buf[8] = {};
+	struct midi_state_sysex_t {
+        uint8_t buf[SYSEX_SIZE] = {};
+		Bitu used = 0;
+		Bitu delay = 0;
+		bool extra_delay = false;
+		uint32_t start = 0;
+
+		midi_state_sysex_t() {}
 	} sysex;
-	bool available;
-	MidiHandler * handler;
+	bool available = false;
+	MidiHandler * handler = NULL;
+
+	DB_Midi() {}
 };
 
+extern bool roland_gs_sysex;
 extern DB_Midi midi;
 
 #endif

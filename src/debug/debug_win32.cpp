@@ -1,5 +1,5 @@
 /*
- *  Copyright (C) 2002-2021  The DOSBox Team
+ *  Copyright (C) 2002-2020  The DOSBox Team
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -16,8 +16,6 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-#include "dosbox.h"
-#if C_DEBUG
 #ifdef WIN32
 
 #include <windows.h>
@@ -34,11 +32,10 @@
 */
 static void ResizeConsole( HANDLE hConsole, SHORT xSize, SHORT ySize ) {   
 	CONSOLE_SCREEN_BUFFER_INFO csbi; // Hold Current Console Buffer Info 
-	BOOL bSuccess;   
 	SMALL_RECT srWindowRect;         // Hold the New Console Size 
 	COORD coordScreen;    
 	
-	bSuccess = GetConsoleScreenBufferInfo( hConsole, &csbi );
+	GetConsoleScreenBufferInfo( hConsole, &csbi );
 	
 	// Get the Largest Size we can size the Console Window to 
 	coordScreen = GetLargestConsoleWindowSize( hConsole );
@@ -56,30 +53,40 @@ static void ResizeConsole( HANDLE hConsole, SHORT xSize, SHORT ySize ) {
 	// Console Window First, then the Buffer 
 	if( (DWORD)csbi.dwSize.X * csbi.dwSize.Y > (DWORD) xSize * ySize)
 	{
-		bSuccess = SetConsoleWindowInfo( hConsole, TRUE, &srWindowRect );
-		bSuccess = SetConsoleScreenBufferSize( hConsole, coordScreen );
+		SetConsoleWindowInfo( hConsole, TRUE, &srWindowRect );
+		SetConsoleScreenBufferSize( hConsole, coordScreen );
 	}
 	
 	// If the Current Buffer is Smaller than what we want, Resize the 
 	// Buffer First, then the Console Window 
 	if( (DWORD)csbi.dwSize.X * csbi.dwSize.Y < (DWORD) xSize * ySize )
 	{
-		bSuccess = SetConsoleScreenBufferSize( hConsole, coordScreen );
-		bSuccess = SetConsoleWindowInfo( hConsole, TRUE, &srWindowRect );
+		SetConsoleScreenBufferSize( hConsole, coordScreen );
+		SetConsoleWindowInfo( hConsole, TRUE, &srWindowRect );
 	}
 	
-	// If the Current Buffer *is* the Size we want, Don't do anything! 
+	// If the Current Buffer *is* the Size we want, Don't do anything!
 	return;
-   }
+}
 
-
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
+#ifndef ENABLE_VIRTUAL_TERMINAL_INPUT
+#define ENABLE_VIRTUAL_TERMINAL_INPUT 0x0200
+#endif
+void DEBUG_ShowMsg(char const* format,...);
 void WIN32_Console() {
 	AllocConsole();
-	SetConsoleTitle("DOSBox Debugger");
-	ResizeConsole(GetStdHandle(STD_OUTPUT_HANDLE),80,50);
-	HWND hWnd = GetConsoleWindow();
-	SetWindowLong(hWnd, GWL_STYLE, GetWindowLong(hWnd, GWL_STYLE) &
-		~(WS_SIZEBOX | WS_MAXIMIZEBOX | WS_VSCROLL | WS_HSCROLL ));
+	SetConsoleTitle("DOSBox-X Debugger");
+	HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+	DWORD dwMode = 0;
+	if (GetConsoleMode(hOut, &dwMode)) SetConsoleMode(hOut, dwMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+	/* Forward keys (F11 etc.) to the application instead of letting the terminal
+	   host (Windows Terminal) swallow them as its own shortcuts (F11 = fullscreen). */
+	HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+	DWORD dwInMode = 0;
+	if (GetConsoleMode(hIn, &dwInMode)) SetConsoleMode(hIn, dwInMode | ENABLE_VIRTUAL_TERMINAL_INPUT);
+	ResizeConsole(hOut,80,50);
 }
-#endif
 #endif

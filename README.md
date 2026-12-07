@@ -1,206 +1,95 @@
-# DOSBox-core
+# DOSBox-X libretro core
 
-A libretro core of [DOSBox](https://www.dosbox.com) for use in
-[RetroArch](https://www.retroarch.com) and other
-[libretro frontends](https://www.libretro.com/index.php/powered-by-libretro).
-DOSBox-core is kept up to date with the latest sources from DOSBox SVN trunk.
+A libretro core of [DOSBox-X](https://github.com/joncampbell123/dosbox-x) for [RetroArch](https://www.retroarch.com) and other libretro frontends. It emulates IBM PC compatibles from the 8088 to the Pentium era: DOS, Windows 3.x and Windows 9x, and the NEC PC-98. The core file is `dosbox_libretro`, so it takes the place of the older DOSBox core of that name.
 
-The core provides some improvements over the DOSBox-SVN core:
+The emulator is the upstream DOSBox-X source; the libretro layer is in `libretro/`. The upstream project, its documentation and its wiki are at [dosbox-x.com](https://dosbox-x.com).
 
-* Native MIDI support on Linux and Windows.  
-  You can select the MIDI output port in the core settings. The core will try
-  to select the correct MIDI device even if the MIDI port changes in the
-  future, as it remembers the MIDI port by name, not by number.
+## Content
 
-  Native MIDI support allows you to use any stand-alone MIDI synth, like the
-  Munt MT-32 emulator or Roland's Sound Canvas emulator VSTi plugin "Sound
-  Canvas VA," which you can run using a VSTi host like
-  [Falcosoft Midi Player](https://www.vogons.org/viewtopic.php?f=5&t=48207),
-  which is shown running on Linux through Wine in this screenshot:
+| Content | What the core does |
+|---------|--------------------|
+| `.zip`, `.7z` | Mounted as drive C: without unpacking. If everything in the archive is in one folder, the prompt starts there, and if one program in that folder is clearly the game (the only `.exe`, `.com` or `.bat` that is not a setup program, or the one named like the folder or the archive), it is started. |
+| `.iso`, `.cue`, `.chd` | Mounted as CD-ROM drive D:, the prompt on D:. |
+| `.conf` | A DOSBox-X configuration: its settings and its `[autoexec]` decide everything (machine, mounts, the program or `BOOT`). The core options are not applied over it, as an installed Windows would see different hardware. |
+| `.exe`, `.com`, `.bat` | Its folder is mounted as C: and the program is started. |
+| `.img`, `.ima`, `.vhd` | A floppy or hard disk image, handed to DOSBox-X as it is. |
 
-  <img src="/docs/images/screenshot_ultima8_scva.jpg?raw=true" alt="screenshot" style="width: 40%;"/>
+Paths from the frontend's virtual file system (Android's `saf://` and the like) work for all of them.
 
-* Cycle-accurate OPL3 (YMF262) emulation option.  
-  Using [Nuked OPL3](https://nukeykt.retrohost.net).
+### Configurations
 
-* Built-in MT-32, CM32-L and LAPC-I emulation.  
-  Using [Munt](https://github.com/munt/munt).
+A `.conf` can use everything DOSBox-X supports, among it:
 
-* Built-in soundfont-based MIDI synthesizer.  
-  - Using [FluidSynth](http://www.fluidsynth.org), a MIDI software synthesizer
-    that supports SF2/SF3 soundfonts.
-  - Using [BASSMIDI](https://www.un4seen.com), a MIDI software synthesizer that
-    supports SF2/SFZ soundfonts.
+- Differencing VHDs: `vhdmake -f -l parent.vhd child.vhd` creates a child disk that holds only the changes, so a read-only base disk (an installed Windows) can be shared. The child stores its parent's path relative to itself.
+- `MOUNT C "game.zip/Folder"` mounts a folder inside a ZIP as the root of C: (a ZIP mounted directly shows its folder as `C:\Folder`). Writes go to the archive's write folder, the ZIP itself is never changed. A folder inside the ZIP works for `MOUNT -t cdrom` too. This is an addition of the core, not in upstream DOSBox-X.
+- `MOUNT -t overlay` puts a writable folder over a read-only one.
 
-* Support for CUE CD images with split audio tracks.  
-  Audio tracks can be WAV, FLAC, Opus, Ogg Vorbis or MP3 files.
+Collections such as eXoWin3x and eXoWin9x ship one configuration per game; with their relative paths (`.\eXoWin9x\...`, `.\emulators\...`) made absolute they run as they are.
 
-* Experimental 3dfx Voodoo support.  
-  This is based on a [patch by kekko](https://www.vogons.org/viewtopic.php?t=41853),
-  which in turn is based on MAME code. Currently, only software-based emulation
-  is provided and as a result it is very slow. Most games will probably not be
-  able to run at full speed yet.
+## Controls
 
-* On-screen virtual keyboard.  
-  Ported over by [sonninnos](https://github.com/sonninnos) from the
-  [UAE](https://github.com/libretro/libretro-uae) and
-  [VICE](https://github.com/libretro/vice-libretro) cores.
+Keyboard and mouse work as on a PC. With a gamepad:
 
-* Pinhack support.  
-  A [patch by Felipe Sanches](https://github.com/DeXteRrBDN/dosbox-pinhack)
-  that allows some pinball games (like Pinball Dreams, Pinball Fantasies and
-  others) to show the whole table at once without scrolling. There is a
-  [discussion thread over at Vogons](https://www.vogons.org/viewtopic.php?f=41&t=12424)
-  about this patch.
+| Pad | PC |
+|-----|----|
+| D-pad | Arrow keys |
+| Start | Enter |
+| Select | Esc |
+| X | Space |
+| Y | Left Ctrl |
+| L | Left Alt |
+| R | Left Shift |
+| A, B | Joystick buttons 1 and 2 (with the joystick option off: keypad Enter and Backspace) |
+| Left stick | Joystick |
+| Right stick | Mouse |
+| L2, R2 | Left and right mouse button |
+| L3 | On-screen keyboard (D-pad or left stick to move, A to press, B to close) |
 
-* Better support for .conf files.  
-  When a .conf file is loaded as content, the dosbox settings specified in the
-  .conf file will not conflict with core options. The core options will be
-  synced with the .conf file settings and marked as locked.
+## Core options
 
-  It's also possible to load the default DOSBox-core.conf file in the libretro
-  saves directory, if it exists. This is disabled by default but can be enabled
-  in the core options. This is equivalent to using the "-userconf" flag in
-  stand-alone dosbox.
+| Option | Values |
+|--------|--------|
+| Machine | `svga_s3` (default), `vgaonly`, `svga_et4000`, `svga_paradise`, `ega`, `cga`, `tandy`, `pcjr`, `hercules`, `pc98` |
+| Memory in MB | 16 (default), 1 to 512 |
+| CPU core | `auto` (default), `dynamic`, `normal`, `simple` |
+| CPU cycles | `max` (default), `auto`, fixed counts from 3000 to 200000 |
+| Sound Blaster | `sb16` (default), `sbpro2`, `sb2`, `sb1`, `gb`, `ess1688`, `none` |
+| Gravis Ultrasound | off (default), on |
+| Gamepad as joystick | on (default), off |
 
-* Other general, under-the-hood improvements and bugfixes.
+All but the last take effect when content is started again. They are not used for `.conf` content, whose own settings apply.
 
-DOSBox-core was originally based on the https://github.com/libretro/dosbox-svn
-libretro core, developed mainly by [Radius](https://github.com/fr500) as well
-as other contributors (the full commit history has been preserved.)
+The core starts with DOSBox-X's default settings, not with a `dosbox-x.conf` of the user's, and never writes one. Closing the content quits without asking.
 
-## Supported Platforms
+## Not supported
 
-* Linux (x86, x86-64, ARMv7 (armhf), ARM64)
-* Windows 7 or later
-* macOS 10.9 (Mavericks) or later
-* Android
+- Savestates and run-ahead.
+- Printing: there is no printer emulation, LPT1 is a file.
+- Networking (no NE2000 / slirp).
 
-It may work on other platforms as well if you build from source.
+## Platforms
 
-## Usage
+The libretro buildbot jobs in `.gitlab-ci.yml` build Linux (x86_64, i686, aarch64), Windows (x86_64, i686), macOS (x86_64, arm64), Android (armeabi-v7a, arm64-v8a, x86, x86_64), Nintendo Switch (libnx), Switch 2 (libounce) and webOS (armv7a).
 
-You can load .exe, .bat, .iso, .cue, and .conf files directly. Note that when
-loading content, the current directory is set to the content's directory. This
-means it is possible to use relative paths in your `mount` and `imgmount`
-commands.
+Builds of this fork: [releases](https://github.com/WizzardSK/dosboxx-libretro/releases) (Linux x86_64 and aarch64, Windows x86_64).
 
-The recommended way to run DOS games is to have a .conf file for each game and
-then use the manual scanner in RetroArch to scan for `conf` files. For example,
-here is:
+## Building
 
-```text
-Ultima VII - The Black Gate.conf
+```
+make -C libretro -j$(nproc)
 ```
 
-for running Ultima 7 when the game's DOS installation is inside the
-`drive_c/ultima71` folder and the game expects to be available in `C:\ultima71`
-inside DOS:
+This builds `libretro/dosbox_libretro.so` (`.dll` on Windows, `.dylib` on macOS). `platform=` selects another target as in other libretro cores; `libretro/Makefile` lists them.
 
-```ini
-[dos]
-xms = true
-ems = false
-umb = false
+## Fixes in the core
 
-[autoexec]
-@echo off
-mixer sb 50:50 /noshow
-mount c drive_c
-c:
-cd ultima71
-ultima7.com
-exit
-```
+Besides the libretro layer, the core fixes some problems that show in it:
 
-This game is known to not run correctly with EMS and UMB, and runs best with
-XMS, so you can set those dosbox settings as shown above. The respective core
-options for XMS, EMS and UMB will be locked.
+- A missing printer port no longer renumbers the Plug and Play nodes, which made Windows 98 find new hardware and ask for a restart at every boot.
+- A very small FAT drive made from a folder or a ZIP gets at least one cylinder; it was invisible to Windows.
+- Closing the content with a mounted ZIP no longer crashes (the archive library was shut down before the drives' files were closed).
+- `MOUNT -t overlay` no longer crashes when a program sets attributes of a file whose folder is not in the overlay folder yet (Windows 3.1 and its swap file).
 
-Specifying dosbox settings in the .conf file is optional. In this example, you
-could just as well configure XMS, EMS and UMB using the core options instead.
-But if you prefer to configure settings in .conf files, you can do it without
-worrying that those settings might conflict with core options.
+## License
 
-### Cycling between mounted CD images
-
-If you mount multiple CD images to the same CD-ROM drive:
-
-```text
-imgmount d cd1.cue cd2.cue cd3.cue -t cdrom
-```
-
-You can cycle between them with CTRL+F4.
-
-### Temporary adjustment of CPU cycles
-
-You can decrease/increase current CPU cycles using CTRL+F11 and CTRL+F12. The
-cycle decrement/increment amount can be configured in the core options. The
-change in cycles is only temporary and will not be saved permanently.
-
-### MT-32
-
-For MT-32 emulation, make sure you have the correct MT-32 ROMs in your
-frontend's system directory. See the `dosbox_core_libretro.info` file for the
-ROM filenames and MD5 checksums.
-
-### BASSMIDI
-
-To use BASSMIDI for MIDI output, you need to download the BASS and BASSMIDI
-dynamic libraries for your OS from https://www.un4seen.com and place them in
-the system folder of your frontend. These files are not included with
-DOSBox-core due to licensing issues.
-
-On Linux you need `libbass.so` and `libbassmidi.so`, on Windows `bass.dll` and
-`bassmidi.dll`, and on macOS `libbass.dylib` and `libbassmidi.dylib`. Make sure
-to use the 32-bit or 64-bit versions of these files depending on whether your
-frontend is 32-bit or 64-bit.
-
-## Compilation
-
-Building the core requires a C++17 compiler. GCC 9 and Clang 9 are known to
-work. When building on macOS with XCode Clang, macOS 10.15 and XCode 11.1 are
-required. Using GCC instead will allow building for older macOS versions.
-
-CMake and Ninja are also assumed to be installed in order to build the bundled
-dependencies.
-
-Most of the dependencies are bundled. They are built and linked statically.
-See `Makefile.libretro` for which make variables to set to enable/disable the
-bundled libraries.
-
-The only dependencies that are not bundled are alsa-lib, which is only needed
-on Linux, and dlfnc which is needed on Windows. dlfcn is available as a package
-in both MXE as well as MSYS2.
-
-To build on Linux x86-64 with the bundled audio, libsndfile, SDL and SDL_net
-libraries, you would do:
-
-    cd libretro
-    make BUNDLED_AUDIO_CODECS=1 BUNDLED_LIBSNDFILE=1 BUNDLED_SDL=1 WITH_DYNAREC=x86_64 deps
-    make BUNDLED_AUDIO_CODECS=1 BUNDLED_LIBSNDFILE=1 BUNDLED_SDL=1 WITH_DYNAREC=x86_64 -j`nproc`
-
-The first `make` invokation will build the bundled dependencies, the second
-will built the core itself. You can omit the first invokation and the deps
-will be built regardless, but doing it this way results in a faster build.
-
-Note that the `clean` target will clean both dependency
-and core object files. To clean just core objects, use the `targetclean`
-target. To clean deps only, use `depsclean`.
-
-To specify which compiler to use, set the `CC` and `CXX` environment
-variables. For example:
-
-    CC=gcc-9 CXX=g++-9 make ...
-
-If you want to cross-compile, you should set `TARGET_TRIPLET` to the prefix
-string of your cross compilation toolchain. If your toolchain uses wrappers for
-cmake and pkg-config, pass their full names when calling make. For example:
-
-    make TARGET_TRIPLET="i686-w64-mingw32.static" \
-      PKGCONFIG="i686-w64-mingw32.static-pkg-config" \
-      CMAKE="i686-w64-mingw32.static-cmake" \
-      ...
-
-If you want to use a different CMake generator when building dependencies that
-use CMake, set the `CMAKE_GENERATOR` variable. By default, it's set to `Ninja`.
+GNU General Public License v2 or later, as DOSBox-X. See `COPYING`.

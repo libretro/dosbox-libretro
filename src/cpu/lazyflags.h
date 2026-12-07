@@ -20,29 +20,25 @@
 #define DOSBOX_LAZYFLAGS_H
 
 //Flag Handling
-Bit32u get_CF(void);
-Bit32u get_AF(void);
-Bit32u get_ZF(void);
-Bit32u get_SF(void);
-Bit32u get_OF(void);
-Bit32u get_PF(void);
+uint32_t get_CF(void);
+uint32_t get_AF(void);
+uint32_t get_ZF(void);
+uint32_t get_SF(void);
+uint32_t get_OF(void);
+uint32_t get_PF(void);
 
 Bitu FillFlags(void);
 void FillFlagsNoCFOF(void);
 void DestroyConditionFlags(void);
 
-#ifndef DOSBOX_REGS_H
 #include "regs.h"
-#endif
 
 struct LazyFlags {
     GenReg32 var1,var2,res;
 	Bitu type;
 	Bitu prev_type;
-	Bitu oldcf;
+	uint8_t oldcf;
 };
-
-extern LazyFlags lfags;
 
 #define lf_var1b lflags.var1.byte[BL_INDEX]
 #define lf_var2b lflags.var2.byte[BL_INDEX]
@@ -55,7 +51,6 @@ extern LazyFlags lfags;
 #define lf_var1d lflags.var1.dword[DW_INDEX]
 #define lf_var2d lflags.var2.dword[DW_INDEX]
 #define lf_resd lflags.res.dword[DW_INDEX]
-
 
 extern LazyFlags lflags;
 

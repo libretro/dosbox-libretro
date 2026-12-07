@@ -21,22 +21,35 @@
 #ifndef DOSBOX_MOUSE_H
 #define DOSBOX_MOUSE_H
 
-
-void Mouse_ShowCursor(void);
-void Mouse_HideCursor(void);
+enum MOUSE_EMULATION
+{
+    MOUSE_EMULATION_NEVER,
+    MOUSE_EMULATION_ALWAYS,
+    MOUSE_EMULATION_INTEGRATION,
+    MOUSE_EMULATION_LOCKED,
+};
 
 bool Mouse_SetPS2State(bool use);
+void Mouse_PS2ResetFrame(void);
 
-void Mouse_ChangePS2Callback(Bit16u pseg, Bit16u pofs);
+void Mouse_ChangePS2Callback(uint16_t pseg, uint16_t pofs);
 
 
 void Mouse_CursorMoved(float xrel,float yrel,float x,float y,bool emulate);
-void Mouse_CursorSet(float x,float y);
-void Mouse_ButtonPressed(Bit8u button);
-void Mouse_ButtonReleased(Bit8u button);
+const char* Mouse_GetSelected(int x1, int y1, int x2, int y2, int w, int h, uint16_t *textlen);
+#if defined(WIN32) || defined(MACOSX) || defined(C_SDL2)
+void Mouse_Select(int x1, int y1, int x2, int y2, int w, int h, bool select);
+#endif
+void Mouse_ButtonPressed(uint8_t button);
+void Mouse_ButtonReleased(uint8_t button);
+void Mouse_WheelMoved(int32_t scroll);
 
 void Mouse_AutoLock(bool enable);
+bool Mouse_IsLocked();
 void Mouse_BeforeNewVideoMode(bool setmode);
 void Mouse_AfterNewVideoMode(bool setmode);
+
+void UpdateMouseReportRate(void);
+void ChangeMouseReportRate(unsigned int new_rate);
 
 #endif

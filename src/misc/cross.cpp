@@ -16,97 +16,275 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-
 #include "dosbox.h"
 #include "cross.h"
 #include "support.h"
+#include "dos_inc.h"
+#include "logging.h"
 #include <string>
 #include <limits.h>
 #include <stdlib.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <regex>
+
+#if defined(MACOSX)
+std::string MacOSXEXEPath;
+std::string MacOSXResPath;
+#endif
 
 #ifdef WIN32
 #ifndef _WIN32_IE
 #define _WIN32_IE 0x0400
 #endif
 #include <shlobj.h>
+typedef wchar_t host_cnv_char_t;
+#else
+typedef char host_cnv_char_t;
 #endif
+extern std::string prefix_local;
+extern bool gbk, notrycp, hidenonrep, ignorespecial;
+extern char *CodePageHostToGuest(const host_cnv_char_t *s);
+bool isKanji1_gbk(uint8_t chr), CodePageHostToGuestUTF16(char *d/*CROSS_LEN*/,const uint16_t *s/*CROSS_LEN*/);
 
 #if defined HAVE_SYS_TYPES_H && defined HAVE_PWD_H
 #include <sys/types.h>
 #include <pwd.h>
 #endif
+#include "libretro_vfs_redirect.h"
 
-#ifdef __LIBRETRO__
-#include "deps/char8_t-remediation/char8_t-remediation.h"
-#include "libretro_dosbox.h"
+#if defined __MINGW32__
+#define _mkdir(x) mkdir(x)
 #endif
+
+#ifndef PATH_MAX
+#if defined(WIN32)
+#define PATH_MAX MAX_PATH
+#else
+#define PATH_MAX 4096 /* LINUX sets to 4096, while this varies from 260 to 4096 depending on platforms */
+#endif
+#endif
+
+int resolveopt = 1;
+void autoExpandEnvironmentVariables(std::string & text, bool dosvar) {
+    static std::regex env(dosvar?"\\%([^%]+)%":"\\$\\{([^}]+)\\}");
+    std::smatch match;
+    while (std::regex_search(text, match, env)) {
+        const char * s = getenv(match[1].str().c_str());
+        const std::string var(s == NULL ? "" : s);
+        text.replace(static_cast<size_t>(match.position(0)), static_cast<size_t>(match.length(0)), var);
+    }
+}
+
+// Resolve environment variables (%VAR% [DOS/Windows] or ${VAR} [Linux/macOS]), and tilde (~) in Linux/macOS
+void ResolvePath(std::string& in) {
+    if (!resolveopt) return;
+#if defined(WIN32)
+    if (resolveopt==3) return;
+    if (resolveopt==2) {autoExpandEnvironmentVariables(in, true);return;}
+    char path[300],temp[300],*tempd=temp;
+    strcpy(tempd, in.c_str());
+    if (strchr(tempd, '%')&&ExpandEnvironmentStrings(tempd,path,300))
+        tempd=path;
+    in=std::string(tempd);
+#elif defined(OS2)
+    if (resolveopt==3) return;
+    autoExpandEnvironmentVariables(in, true);
+#else
+    struct stat test;
+    if (stat(in.c_str(),&test))
+        Cross::ResolveHomedir(in);
+    if (resolveopt==3) return;
+    autoExpandEnvironmentVariables(in, resolveopt==2);
+#endif
+}
+
+#if defined(WIN32) && !defined(HX_DOS)
+static std::string W32_ConfDir(bool create) {
+    char result[MAX_PATH] = { 0 };
+#if !defined(_WIN32_WINDOWS)
+    BOOL r = SHGetSpecialFolderPathA(NULL, result, CSIDL_LOCAL_APPDATA, create ? 1 : 0);
+    if(!r || result[0] == 0)
+        r = SHGetSpecialFolderPathA(NULL, result, CSIDL_APPDATA, create ? 1 : 0);
+#else
+    BOOL r = GetModuleFileNameA(NULL, result, MAX_PATH);
+    while(r && result[r] != '\\') result[r--] = '\0';
+#endif
+
+    if(!r || result[0] == 0) {
+        const char* windir = getenv("windir");
+        if(!windir) windir = "c:\\windows";
+        strncpy(result, windir, MAX_PATH - 1);
+        result[MAX_PATH - 1] = '\0';
+        const char* appdata = "\\Application Data";
+        size_t len = strlen(result);
+        if(len + strlen(appdata) < MAX_PATH)
+            strcat(result, appdata);
+    }
+
+    if(create) _mkdir(result);
+    return std::string(result);
+}
+#endif
+
+std::string Cross::GetPlatformResDir() {
+    std::string in;
+
+#if defined(MACOSX)
+    in = MacOSXResPath;
+    if(in.empty()) {
+        in = "/usr/share/dosbox-x";
+        struct stat info;
+        if((stat(in.c_str(), &info) != 0) || (!(info.st_mode & S_IFDIR)))
+            in = "/usr/local/share/dosbox-x";
+        if((stat(in.c_str(), &info) != 0) || (!(info.st_mode & S_IFDIR)))
+            in = "/opt/homebrew/share/dosbox-x";  // Try resource path of Homebrew (Apple Silicon)
+        if((stat(in.c_str(), &info) != 0) || (!(info.st_mode & S_IFDIR)))
+            in = "/opt/local/share/dosbox-x";     // Try resource path of MacPorts
+        if((stat(in.c_str(), &info) != 0) || (!(info.st_mode & S_IFDIR)))   
+            in = RESDIR;
+    }
+
+#elif defined(RISCOS)
+    in = "/<DosBox-X$Dir>/resources";
+
+#elif defined(LINUX)
+    const char* appdir = getenv("APPDIR"); // Detect if running in an AppImage environment
+    if(appdir && appdir[0] == '/') {
+        in = std::string(appdir) + "/usr/share/dosbox-x";
+        struct stat info;
+        if((stat(in.c_str(), &info) == 0) && (info.st_mode & S_IFDIR)) {
+            in += CROSS_FILESPLIT;
+            LOG_MSG("Detected AppImage respath: %s", in.c_str());
+            return in;
+        }
+        in.clear();
+    }
+    
+    const char* xdg_data_home = getenv("XDG_DATA_HOME");
+    const std::string data_home =
+        (xdg_data_home && xdg_data_home[0] == '/') ? xdg_data_home : "~/.local/share";
+
+    in = data_home + "/dosbox-x";
+    ResolveHomedir(in);
+
+    struct stat info;
+    if((stat(in.c_str(), &info) != 0) || (!(info.st_mode & S_IFDIR)))
+        in = "/usr/local/share/dosbox-x";
+    if((stat(in.c_str(), &info) != 0) || (!(info.st_mode & S_IFDIR)))
+        in = "/usr/share/dosbox-x";
+    if((stat(in.c_str(), &info) != 0) || (!(info.st_mode & S_IFDIR)))
+        in = RESDIR;
+
+#elif defined(WIN32)
+    in = "C:\\DOSBox-X";
+# if defined(RESDIR)
+    struct stat info;
+    if((stat(in.c_str(), &info) != 0) || (!(info.st_mode & S_IFDIR)))
+        in = RESDIR;
+# endif
+
+#elif defined(RESDIR)
+    in = RESDIR;
+#endif
+
+    if(!in.empty())
+        in += CROSS_FILESPLIT;
+
+    return in;
+}
+
+
+std::string Cross::GetPlatformConfigDir()
+{
+    std::string dir;
+
+#if defined(WIN32) && !defined(HX_DOS)
+    dir = W32_ConfDir(false);
+    dir += "\\DOSBox-X";
+
+#elif defined(MACOSX)
+    dir = "~/Library/Preferences";
+    ResolveHomedir(dir);
+
+#elif defined(HAIKU)
+    dir = "~/config/settings/dosbox-x";
+    ResolveHomedir(dir);
+
+#elif defined(RISCOS)
+    dir = "/<Choices$Write>/DosBox-X";
+
+#elif !defined(HX_DOS)
+    const char* xdg_conf_home = getenv("XDG_CONFIG_HOME");
+    const std::string conf_home = (xdg_conf_home && xdg_conf_home[0] == '/')
+        ? xdg_conf_home
+        : "~/.config";
+
+    dir = conf_home + "/dosbox-x";
+    ResolveHomedir(dir);
+#endif
+
+    if(!dir.empty())
+        dir += CROSS_FILESPLIT;
+
+    return dir;
+}
+
+
+std::string Cross::GetPlatformConfigName()
+{
+    std::string name;
 
 #ifdef WIN32
-static void W32_ConfDir(std::string& in,bool create) {
-	int c = create?1:0;
-	char result[MAX_PATH] = { 0 };
-	BOOL r = SHGetSpecialFolderPath(NULL,result,CSIDL_LOCAL_APPDATA,c);
-	if(!r || result[0] == 0) r = SHGetSpecialFolderPath(NULL,result,CSIDL_APPDATA,c);
-	if(!r || result[0] == 0) {
-		char const * windir = getenv("windir");
-		if(!windir) windir = "c:\\windows";
-		safe_strncpy(result,windir,MAX_PATH);
-		char const* appdata = "\\Application Data";
-		size_t len = strlen(result);
-		if(len + strlen(appdata) < MAX_PATH) strcat(result,appdata);
-		if(create) mkdir(result);
-	}
-	in = result;
-}
+#define DEFAULT_CONFIG_FILE "dosbox-x-" VERSION ".conf"
+#elif defined(MACOSX)
+#define DEFAULT_CONFIG_FILE "DOSBox-X " VERSION " Preferences"
+#elif defined(OS2) && defined(C_SDL2)
+#define DEFAULT_CONFIG_FILE "dosbox-x-" PACKAGE_VERSION ".conf"
+#else /* linux, freebsd */
+#define DEFAULT_CONFIG_FILE "dosbox-x-" VERSION ".conf"
 #endif
 
-void Cross::GetPlatformConfigDir(std::string& in) {
-#ifdef __LIBRETRO__
-	in = from_u8string(retro_save_directory.u8string());
-#elif WIN32
-	W32_ConfDir(in,false);
-	in += "\\DOSBox";
-#elif defined(MACOSX)
-	in = "~/Library/Preferences";
-	ResolveHomedir(in);
-#else
-	in = "~/.dosbox";
-	ResolveHomedir(in);
-#endif
-	in += CROSS_FILESPLIT;
+    name = DEFAULT_CONFIG_FILE;
+    return name;
 }
 
-void Cross::GetPlatformConfigName(std::string& in) {
-#ifndef __LIBRETRO__
-#ifdef WIN32
-#define DEFAULT_CONFIG_FILE "dosbox-" VERSION ".conf"
+std::string Cross::CreatePlatformConfigDir()
+{
+    std::string path;
+
+#if defined(WIN32) && !defined(HX_DOS)
+    path = W32_ConfDir(true);
+    path += "\\DOSBox-X";
+    _mkdir(path.c_str());
+
 #elif defined(MACOSX)
-#define DEFAULT_CONFIG_FILE "DOSBox " VERSION " Preferences"
-#else /*linux freebsd*/
-#define DEFAULT_CONFIG_FILE "dosbox-" VERSION ".conf"
+    path = "~/Library/Preferences";
+    ResolveHomedir(path);
+    // Don't create it. Assume it exists
+
+#elif defined(HAIKU)
+    path = "~/config/settings/dosbox-x";
+    ResolveHomedir(path);
+    mkdir(path.c_str(), 0700);
+
+#elif defined(RISCOS)
+    path = "/<Choices$Write>/DosBox-X";
+    mkdir(path.c_str(), 0700);
+
+#elif !defined(HX_DOS)
+    const char* xdg_conf_home = getenv("XDG_CONFIG_HOME");
+    const std::string conf_home =
+        (xdg_conf_home && xdg_conf_home[0] == '/') ? xdg_conf_home : "~/.config";
+    path = conf_home + "/dosbox-x";
+    ResolveHomedir(path);
+    mkdir(path.c_str(), 0700);
 #endif
-#else
-#define DEFAULT_CONFIG_FILE "DOSBox-core.conf"
-#endif
-	in = DEFAULT_CONFIG_FILE;
+
+    path += CROSS_FILESPLIT;
+    return path;
 }
 
-void Cross::CreatePlatformConfigDir(std::string& in) {
-#ifdef WIN32
-	W32_ConfDir(in,true);
-	in += "\\DOSBox";
-	mkdir(in.c_str());
-#elif defined(MACOSX)
-	in = "~/Library/Preferences";
-	ResolveHomedir(in);
-	//Don't create it. Assume it exists
-#else
-	in = "~/.dosbox";
-	ResolveHomedir(in);
-	mkdir(in.c_str(),0700);
-#endif
-	in += CROSS_FILESPLIT;
-}
 
 void Cross::ResolveHomedir(std::string & temp_line) {
 	if(!temp_line.size() || temp_line[0] != '~') return; //No ~
@@ -127,7 +305,7 @@ void Cross::ResolveHomedir(std::string & temp_line) {
 
 void Cross::CreateDir(std::string const& in) {
 #ifdef WIN32
-	mkdir(in.c_str());
+	_mkdir(in.c_str());
 #else
 	mkdir(in.c_str(),0700);
 #endif
@@ -146,257 +324,88 @@ bool Cross::IsPathAbsolute(std::string const& in) {
 	return false;
 }
 
-#ifdef __LIBRETRO__
-#include <libretro.h>
-#include <ctype.h>
-#include <errno.h>
-#include <string.h>
-#include <time.h>
-#include <map>
-
-struct retro_vfs_interface* host_vfs;          // set by the libretro layer when the frontend has a VFS of version 3 or up
-unsigned host_vfs_version;
-
-bool host_is_vfs_path(const char* p) {
-	// scheme://, with a scheme as RFC 3986 has it: a letter, then letters, digits, + - or .
-	if (!host_vfs || !p || !isalpha((unsigned char)*p)) return false;
-	for (p++; isalnum((unsigned char)*p) || *p == '+' || *p == '-' || *p == '.'; p++) {}
-	return (p[0] == ':' && p[1] == '/' && p[2] == '/');
+std::string Cross::GetCurDir(void) {
+    std::string cur_dir;
+    std::unique_ptr<char[]> cwd(new char[PATH_MAX]);
+    if(getcwd(cwd.get(), PATH_MAX) != nullptr) {
+        cur_dir = std::string(cwd.get()) + CROSS_FILESPLIT;
+    }
+    else {
+        cur_dir.clear();
+    }
+    return cur_dir;
 }
-
-// Files on the emulated drives, as "$C:\\PATH" (drive_dbp.cpp): a disk image
-// inside a ZIP is only there.
-class DOS_File;
-bool DBP_IsDosPath(const char* path);
-DOS_File* DBP_OpenDosPath(const char* path, bool write);
-bool DBP_StatDosPath(const char* path, Bit64u* size, bool* is_dir);
-Bit64u DBP_DosFileRead(DOS_File* file, void* buf, Bit64u size);
-Bit64u DBP_DosFileWrite(DOS_File* file, const void* buf, Bit64u size);
-bool DBP_DosFileSeek(DOS_File* file, Bit64u* pos, int whence);
-void DBP_DosFileClose(DOS_File* file);
-
-int host_stat(const char* path, struct stat* st) {
-	if (DBP_IsDosPath(path)) {
-		Bit64u size; bool is_dir;
-		if (!DBP_StatDosPath(path,&size,&is_dir)) { errno = ENOENT; return -1; }
-		memset(st,0,sizeof(*st));
-		st->st_mode = is_dir ? (S_IFDIR | 0755) : (S_IFREG | 0644);
-		st->st_size = (off_t)size;
-		st->st_mtime = st->st_atime = st->st_ctime = time(NULL);
-		return 0;
-	}
-	if (!host_is_vfs_path(path)) return stat(path,st);
-	int32_t size = 0;
-	int flags = host_vfs->stat(path,&size); // the libretro.h here predates the 64-bit stat of VFS v4
-	if (!(flags & RETRO_VFS_STAT_IS_VALID)) { errno = ENOENT; return -1; }
-	memset(st,0,sizeof(*st));
-	st->st_mode = (flags & RETRO_VFS_STAT_IS_DIRECTORY) ? (S_IFDIR | 0755) : (S_IFREG | 0644);
-	st->st_size = (off_t)size;
-	// The VFS reports no timestamps
-	st->st_mtime = st->st_atime = st->st_ctime = time(NULL);
-	return 0;
-}
-
-int host_access(const char* path) {
-	if (!host_is_vfs_path(path)) return access(path,F_OK);
-	struct stat st;
-	return host_stat(path,&st);
-}
-
-int host_mkdir(const char* path) {
-	if (!host_is_vfs_path(path)) {
-#if defined (WIN32)
-		return mkdir(path);
-#else
-		return mkdir(path,0700);
-#endif
-	}
-	int res = host_vfs->mkdir(path); // 0 ok, -2 already exists, -1 error
-	if (res == -2) { errno = EEXIST; return -1; }
-	return (res ? -1 : 0);
-}
-
-int host_rmdir(const char* path) {
-	if (!host_is_vfs_path(path)) return rmdir(path);
-	return (host_vfs->remove(path) ? -1 : 0);
-}
-
-int host_unlink(const char* path) {
-	if (!host_is_vfs_path(path)) return unlink(path);
-	return (host_vfs->remove(path) ? -1 : 0);
-}
-
-int host_rename(const char* oldpath, const char* newpath) {
-	if (!host_is_vfs_path(oldpath) && !host_is_vfs_path(newpath)) return rename(oldpath,newpath);
-	return (host_vfs->rename(oldpath,newpath) ? -1 : 0);
-}
-
-// The code base passes FILE* around everywhere, so a frontend file handle is wrapped
-// in one rather than every caller being converted. The handle is kept per FILE* for
-// the one operation stdio has no call for, truncation.
-static std::map<FILE*, struct retro_vfs_file_handle*> host_vfs_files;
-
-// fclose ends up here, so this is where a FILE* stops standing for its handle
-static int host_vfs_close_handle(struct retro_vfs_file_handle* h) {
-	for (std::map<FILE*, struct retro_vfs_file_handle*>::iterator it = host_vfs_files.begin(); it != host_vfs_files.end(); ++it)
-		if (it->second == h) { host_vfs_files.erase(it); break; }
-	return host_vfs->close(h);
-}
-
-#if defined(__BIONIC__) || defined(__ANDROID__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
-#define HOST_VFS_FILE_WRAP 1
-// funopen64 only exists from Android API 24 on; below that, offsets are as wide as fpos_t
-#if defined(__ANDROID_API__) && __ANDROID_API__ >= 24
-typedef fpos64_t host_vfs_fpos_t;
-#define HOST_VFS_FUNOPEN funopen64
-#else
-typedef fpos_t host_vfs_fpos_t;
-#define HOST_VFS_FUNOPEN funopen
-#endif
-static int host_vfs_read(void* c, char* buf, int size) {
-	int64_t got = host_vfs->read((struct retro_vfs_file_handle*)c,buf,(uint64_t)size);
-	return (got < 0 ? -1 : (int)got);
-}
-static int host_vfs_write(void* c, const char* buf, int size) {
-	int64_t put = host_vfs->write((struct retro_vfs_file_handle*)c,buf,(uint64_t)size);
-	return (put < 0 ? -1 : (int)put);
-}
-static host_vfs_fpos_t host_vfs_seek(void* c, host_vfs_fpos_t off, int whence) {
-	int pos = (whence == SEEK_SET ? RETRO_VFS_SEEK_POSITION_START : whence == SEEK_CUR ? RETRO_VFS_SEEK_POSITION_CURRENT : RETRO_VFS_SEEK_POSITION_END);
-	// Frontends return either 0 or the new offset from seek, so the position comes from tell
-	if (host_vfs->seek((struct retro_vfs_file_handle*)c,(int64_t)off,pos) < 0) return (host_vfs_fpos_t)-1;
-	return (host_vfs_fpos_t)host_vfs->tell((struct retro_vfs_file_handle*)c);
-}
-static int host_vfs_close(void* c) { return host_vfs_close_handle((struct retro_vfs_file_handle*)c); }
-static FILE* host_vfs_wrap(struct retro_vfs_file_handle* h, const char* mode) {
-	(void)mode;
-	return HOST_VFS_FUNOPEN(h,host_vfs_read,host_vfs_write,host_vfs_seek,host_vfs_close);
-}
-#elif defined(__linux__)
-#define HOST_VFS_FILE_WRAP 1
-static ssize_t host_vfs_read(void* c, char* buf, size_t size) {
-	int64_t got = host_vfs->read((struct retro_vfs_file_handle*)c,buf,(uint64_t)size);
-	return (got < 0 ? -1 : (ssize_t)got);
-}
-static ssize_t host_vfs_write(void* c, const char* buf, size_t size) {
-	int64_t put = host_vfs->write((struct retro_vfs_file_handle*)c,buf,(uint64_t)size);
-	return (put < 0 ? -1 : (ssize_t)put);
-}
-static int host_vfs_seek(void* c, off64_t* off, int whence) {
-	int pos = (whence == SEEK_SET ? RETRO_VFS_SEEK_POSITION_START : whence == SEEK_CUR ? RETRO_VFS_SEEK_POSITION_CURRENT : RETRO_VFS_SEEK_POSITION_END);
-	// Frontends return either 0 or the new offset from seek, so the position comes from tell
-	if (host_vfs->seek((struct retro_vfs_file_handle*)c,(int64_t)*off,pos) < 0) return -1;
-	int64_t at = host_vfs->tell((struct retro_vfs_file_handle*)c);
-	if (at < 0) return -1;
-	*off = (off64_t)at;
-	return 0;
-}
-static int host_vfs_close(void* c) { return host_vfs_close_handle((struct retro_vfs_file_handle*)c); }
-static FILE* host_vfs_wrap(struct retro_vfs_file_handle* h, const char* mode) {
-	cookie_io_functions_t fns = { host_vfs_read, host_vfs_write, host_vfs_seek, host_vfs_close };
-	return fopencookie(h,mode,fns);
-}
-#endif
-
-static FILE* host_vfs_fopen(const char* path, const char* mode) {
-#ifdef HOST_VFS_FILE_WRAP
-	// The VFS has no append mode, so 'a' opens the existing file for writing and seeks to its end
-	bool append = !!strchr(mode,'a');
-	unsigned access_mode = (strchr(mode,'w') ? (strchr(mode,'+') ? RETRO_VFS_FILE_ACCESS_READ_WRITE : RETRO_VFS_FILE_ACCESS_WRITE)
-		: (append || strchr(mode,'+')) ? (RETRO_VFS_FILE_ACCESS_READ_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)
-		: RETRO_VFS_FILE_ACCESS_READ);
-	struct retro_vfs_file_handle* h = host_vfs->open(path,access_mode,RETRO_VFS_FILE_ACCESS_HINT_NONE);
-	if (!h && append) h = host_vfs->open(path,RETRO_VFS_FILE_ACCESS_READ_WRITE,RETRO_VFS_FILE_ACCESS_HINT_NONE);
-	if (!h) return NULL;
-	if (append) host_vfs->seek(h,0,RETRO_VFS_SEEK_POSITION_END);
-	FILE* f = host_vfs_wrap(h,mode);
-	if (!f) { host_vfs->close(h); return NULL; }
-	host_vfs_files[f] = h;
-	return f;
-#else
-	(void)path; (void)mode;
-	return NULL;
-#endif
-}
-
-// A file on an emulated drive, wrapped in a FILE* the same way as a frontend
-// one, for the code that takes a FILE* (IMGMOUNT's floppy and hard disk
-// images). Not on Windows, whose C library has no way to make one.
-#if defined(__BIONIC__) || defined(__ANDROID__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
-static int host_dos_read(void* c, char* buf, int size) { return (int)DBP_DosFileRead((DOS_File*)c,buf,(Bit64u)size); }
-static int host_dos_write(void* c, const char* buf, int size) { return (int)DBP_DosFileWrite((DOS_File*)c,buf,(Bit64u)size); }
-static host_vfs_fpos_t host_dos_seek(void* c, host_vfs_fpos_t off, int whence) {
-	Bit64u pos = (Bit64u)off;
-	if (!DBP_DosFileSeek((DOS_File*)c,&pos,whence)) return (host_vfs_fpos_t)-1;
-	return (host_vfs_fpos_t)pos;
-}
-static int host_dos_close(void* c) { DBP_DosFileClose((DOS_File*)c); return 0; }
-static FILE* host_dos_fopen(const char* path, const char* mode) {
-	DOS_File* file = DBP_OpenDosPath(path,!!strchr(mode,'+') || !!strchr(mode,'w'));
-	if (!file) return NULL;
-	FILE* f = HOST_VFS_FUNOPEN(file,host_dos_read,host_dos_write,host_dos_seek,host_dos_close);
-	if (!f) DBP_DosFileClose(file);
-	return f;
-}
-#elif defined(__linux__)
-static ssize_t host_dos_read(void* c, char* buf, size_t size) { return (ssize_t)DBP_DosFileRead((DOS_File*)c,buf,(Bit64u)size); }
-static ssize_t host_dos_write(void* c, const char* buf, size_t size) { return (ssize_t)DBP_DosFileWrite((DOS_File*)c,buf,(Bit64u)size); }
-static int host_dos_seek(void* c, off64_t* off, int whence) {
-	Bit64u pos = (Bit64u)*off;
-	if (!DBP_DosFileSeek((DOS_File*)c,&pos,whence)) return -1;
-	*off = (off64_t)pos;
-	return 0;
-}
-static int host_dos_close(void* c) { DBP_DosFileClose((DOS_File*)c); return 0; }
-static FILE* host_dos_fopen(const char* path, const char* mode) {
-	DOS_File* file = DBP_OpenDosPath(path,!!strchr(mode,'+') || !!strchr(mode,'w'));
-	if (!file) return NULL;
-	cookie_io_functions_t fns = { host_dos_read, host_dos_write, host_dos_seek, host_dos_close };
-	FILE* f = fopencookie(file,mode,fns);
-	if (!f) DBP_DosFileClose(file);
-	return f;
-}
-#else
-// No way to make a FILE* of our own here (Windows): the file is copied to a
-// temporary one instead, which is enough to read a floppy image; what is
-// written to it is not kept.
-static FILE* host_dos_fopen(const char* path, const char* mode) {
-	DOS_File* file = DBP_OpenDosPath(path,false);
-	if (!file) return NULL;
-	FILE* f = tmpfile();
-	if (f) {
-		char buf[16384];
-		for (Bit64u got; (got = DBP_DosFileRead(file,buf,sizeof(buf))) != 0;) fwrite(buf,1,(size_t)got,f);
-		rewind(f);
-	}
-	DBP_DosFileClose(file);
-	(void)mode;
-	return f;
-}
-#endif
-
-int host_ftruncate(FILE* f, long length) {
-	std::map<FILE*, struct retro_vfs_file_handle*>::iterator it = host_vfs_files.find(f);
-	if (it == host_vfs_files.end()) return ftruncate(fileno(f),length);
-	fflush(f);
-	return (host_vfs->truncate(it->second,(int64_t)length) ? -1 : 0);
-}
-#else
-bool host_is_vfs_path(const char*) { return false; }
-int host_stat(const char* path, struct stat* st) { return stat(path,st); }
-int host_access(const char* path) { return access(path,F_OK); }
-#if defined (WIN32)
-int host_mkdir(const char* path) { return mkdir(path); }
-#else
-int host_mkdir(const char* path) { return mkdir(path,0700); }
-#endif
-int host_rmdir(const char* path) { return rmdir(path); }
-int host_unlink(const char* path) { return unlink(path); }
-int host_rename(const char* oldpath, const char* newpath) { return rename(oldpath,newpath); }
-int host_ftruncate(FILE* f, long length) { return ftruncate(fileno(f),length); }
-#endif
 
 #if defined (WIN32)
+extern bool isDBCSCP();
+
+static bool isDBCSlead(const wchar_t fchar) {
+	if ((fchar & 0x00FF) == fchar) return false;
+	uint16_t uname[4];
+	char text[3];
+	uname[0]=fchar;
+	uname[1]=0;
+	text[0]=0;
+	text[1]=0;
+	text[2]=0;
+	if (CodePageHostToGuestUTF16(text,uname)) return isKanji1_gbk(text[0] & 0xFF);
+	else return false;
+}
+
+/* does the filename fit the 8.3 format? */
+static bool is_filename_8by3w(const wchar_t* fname) {
+    notrycp = true;
+    if (CodePageHostToGuest(fname)==NULL) {notrycp = false;return false;}
+    notrycp = false;
+    int i;
+
+    /* Is the first part 8 chars or less? */
+    i=0;
+    while (*fname != 0 && *fname != L'.') {
+		if (*fname<=32||*fname==127||*fname==L'"'||*fname==L'+'||*fname==L'='||*fname==L','||*fname==L';'||*fname==L':'||*fname==L'<'||*fname==L'>'||*fname==L'['||*fname==L']'||*fname==L'|'||*fname==L'?'||*fname==L'*') return false;
+		if ((IS_PC98_ARCH && (*fname & 0xFF00u) != 0u && (*fname & 0xFCu) != 0x08u) || (isDBCSCP() && isDBCSlead(*fname))) i++;
+		fname++; i++; 
+	}
+    if (i > 8) return false;
+
+    if (*fname == L'.') {
+		if (i==0 && *(fname+1) != 0 && !(*(fname+1) == L'.' && *(fname+2) == 0)) return false;
+		fname++;
+	}
+
+    /* Is the second part 3 chars or less? A second '.' also makes it a LFN */
+    i=0;
+    while (*fname != 0 && *fname != L'.') {
+		if (*fname<=32||*fname==127||*fname==L'"'||*fname==L'+'||*fname==L'='||*fname==L','||*fname==L';'||*fname==L':'||*fname==L'<'||*fname==L'>'||*fname==L'['||*fname==L']'||*fname==L'|'||*fname==L'?'||*fname==L'*') return false;
+		if ((IS_PC98_ARCH && (*fname & 0xFF00u) != 0u && (*fname & 0xFCu) != 0x08u) || (isDBCSCP() && isDBCSlead(*fname))) i++;
+		fname++; i++;
+	}
+    if (i > 3) return false;
+
+    /* if there is anything beyond this point, it's an LFN */
+    if (*fname != 0) return false;
+
+    return true;
+}
+
+dir_information* open_directoryw(const wchar_t* dirname) {
+	if (dirname == NULL) return NULL;
+
+	size_t len = wcslen(dirname);
+	if (len == 0) return NULL;
+
+	static dir_information dir;
+
+	wcsncpy(dir.wbase_path(),dirname,MAX_PATH);
+
+	if (dirname[len-1] == '\\') wcscat(dir.wbase_path(),L"*.*");
+	else                        wcscat(dir.wbase_path(),L"\\*.*");
+
+    dir.wide = true;
+	dir.handle = INVALID_HANDLE_VALUE;
+
+	return (_waccess(dirname,0) ? NULL : &dir);
+}
 
 dir_information* open_directory(const char* dirname) {
 	if (dirname == NULL) return NULL;
@@ -411,34 +420,90 @@ dir_information* open_directory(const char* dirname) {
 	if (dirname[len-1] == '\\') strcat(dir.base_path,"*.*");
 	else                        strcat(dir.base_path,"\\*.*");
 
+    dir.wide = false;
 	dir.handle = INVALID_HANDLE_VALUE;
 
-	return (access(dirname,0) ? NULL : &dir);
+	return (_access(dirname,0) ? NULL : &dir);
 }
 
-bool read_directory_first(dir_information* dirp, char* entry_name, bool& is_directory) {
-	if (!dirp) return false;
-	dirp->handle = FindFirstFile(dirp->base_path, &dirp->search_data);
-	if (INVALID_HANDLE_VALUE == dirp->handle) {
-		return false;
-	}
+bool read_directory_firstw(dir_information* dirp, wchar_t* entry_name, wchar_t* entry_sname, bool& is_directory) {
+    if (!dirp->wide) return false;
 
-	safe_strncpy(entry_name,dirp->search_data.cFileName,(MAX_PATH<CROSS_LEN)?MAX_PATH:CROSS_LEN);
+    // TODO: offer a config.h option to opt out of Windows widechar functions
+	do {
+		dirp->handle = FindFirstFileW(dirp->wbase_path(), &dirp->search_data.w);
+		if (INVALID_HANDLE_VALUE == dirp->handle) return false;
+	} while (hidenonrep&&CodePageHostToGuest(dirp->search_data.w.cFileName)==NULL);
 
-	if (dirp->search_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) is_directory = true;
+	// TODO: offer a config.h option to opt out of Windows widechar functions
+	wcsncpy(entry_name,dirp->search_data.w.cFileName,(MAX_PATH<CROSS_LEN)?MAX_PATH:CROSS_LEN);
+	if (dirp->search_data.w.cAlternateFileName[0] != 0 && is_filename_8by3w(dirp->search_data.w.cFileName))
+		wcsncpy(entry_sname,dirp->search_data.w.cFileName,13);
+	else
+		wcsncpy(entry_sname,dirp->search_data.w.cAlternateFileName,13);
+
+	if (dirp->search_data.w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) is_directory = true;
 	else is_directory = false;
 
 	return true;
 }
 
-bool read_directory_next(dir_information* dirp, char* entry_name, bool& is_directory) {
-	if (!dirp) return false;
-	int result = FindNextFile(dirp->handle, &dirp->search_data);
+bool read_directory_nextw(dir_information* dirp, wchar_t* entry_name, wchar_t* entry_sname, bool& is_directory) {
+    if (!dirp->wide) return false;
+
+    // TODO: offer a config.h option to opt out of Windows widechar functions
+	int result;
+	do {
+		result = FindNextFileW(dirp->handle, &dirp->search_data.w);
+		if (result==0) return false;
+	} while (hidenonrep&&CodePageHostToGuest(dirp->search_data.w.cFileName)==NULL);
+
+    // TODO: offer a config.h option to opt out of Windows widechar functions
+	wcsncpy(entry_name,dirp->search_data.w.cFileName,(MAX_PATH<CROSS_LEN)?MAX_PATH:CROSS_LEN);
+	if (dirp->search_data.w.cAlternateFileName[0] != 0 && is_filename_8by3w(dirp->search_data.w.cFileName))
+		wcsncpy(entry_sname,dirp->search_data.w.cFileName,13);
+	else
+		wcsncpy(entry_sname,dirp->search_data.w.cAlternateFileName,13);
+
+	if (dirp->search_data.w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) is_directory = true;
+	else is_directory = false;
+
+	return true;
+}
+
+bool read_directory_first(dir_information* dirp, char* entry_name, char* entry_sname, bool& is_directory) {
+    if (!dirp) return false;
+    if (dirp->wide) return false;
+
+    // TODO: offer a config.h option to opt out of Windows widechar functions
+	dirp->handle = FindFirstFileA(dirp->base_path, &dirp->search_data.a);
+	if (INVALID_HANDLE_VALUE == dirp->handle) {
+		return false;
+	}
+
+    // TODO: offer a config.h option to opt out of Windows widechar functions
+	safe_strncpy(entry_name,dirp->search_data.a.cFileName,(MAX_PATH<CROSS_LEN)?MAX_PATH:CROSS_LEN);
+    safe_strncpy(entry_sname,dirp->search_data.a.cAlternateFileName,13);
+ 
+	if (dirp->search_data.a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) is_directory = true;
+	else is_directory = false;
+
+	return true;
+}
+
+bool read_directory_next(dir_information* dirp, char* entry_name, char* entry_sname, bool& is_directory) {
+    if (!dirp) return false;
+    if (dirp->wide) return false;
+
+    // TODO: offer a config.h option to opt out of Windows widechar functions
+	int result = FindNextFileA(dirp->handle, &dirp->search_data.a);
 	if (result==0) return false;
 
-	safe_strncpy(entry_name,dirp->search_data.cFileName,(MAX_PATH<CROSS_LEN)?MAX_PATH:CROSS_LEN);
+    // TODO: offer a config.h option to opt out of Windows widechar functions
+	safe_strncpy(entry_name,dirp->search_data.a.cFileName,(MAX_PATH<CROSS_LEN)?MAX_PATH:CROSS_LEN);
+	safe_strncpy(entry_sname,dirp->search_data.a.cAlternateFileName,13);
 
-	if (dirp->search_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) is_directory = true;
+	if (dirp->search_data.a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) is_directory = true;
 	else is_directory = false;
 
 	return true;
@@ -453,14 +518,30 @@ void close_directory(dir_information* dirp) {
 
 #else
 
+#ifdef __LIBRETRO__
+/* An entry of a directory of the frontend's VFS (no dirent there) */
+static bool read_vfs_entry(dir_information* dirp, char* entry_name, char* entry_sname, bool& is_directory) {
+	std::string::size_type const prefix_lengh = prefix_local.size();
+	const char* name;
+	int is_dir = 0;
+	do {
+		name = lrvfs_readdir(dirp->vfs_dir, &is_dir);
+		if (name==NULL) return false;
+	} while ((hidenonrep && CodePageHostToGuest(name)==NULL) || (ignorespecial && (strlen(name) > prefix_lengh+5) && strncmp(name,prefix_local.c_str(),prefix_lengh) == 0));
+	safe_strncpy(entry_name,name,CROSS_LEN);
+	entry_sname[0]=0;
+	is_directory = is_dir != 0;
+	return true;
+}
+#endif
+
 dir_information* open_directory(const char* dirname) {
 	static dir_information dir;
-	dir.vfs_dir=NULL;
-	dir.vfs_dots=0;
 #ifdef __LIBRETRO__
-	if (host_is_vfs_path(dirname)) {
-		dir.dir=NULL;
-		dir.vfs_dir=host_vfs->opendir(dirname,true);
+	if (dir.vfs_dir) { lrvfs_closedir(dir.vfs_dir); dir.vfs_dir = NULL; }
+	if (lrvfs_is(dirname)) {
+		dir.dir = NULL;
+		dir.vfs_dir = lrvfs_opendir(dirname);
 		safe_strncpy(dir.base_path,dirname,CROSS_LEN);
 		return dir.vfs_dir?&dir:NULL;
 	}
@@ -470,39 +551,21 @@ dir_information* open_directory(const char* dirname) {
 	return dir.dir?&dir:NULL;
 }
 
-bool read_directory_first(dir_information* dirp, char* entry_name, bool& is_directory) {
-	if (!dirp) return false;
-	return read_directory_next(dirp,entry_name,is_directory);
-}
-
-bool read_directory_next(dir_information* dirp, char* entry_name, bool& is_directory) {
+bool read_directory_first(dir_information* dirp, char* entry_name, char* entry_sname, bool& is_directory) {	
 	if (!dirp) return false;
 #ifdef __LIBRETRO__
-	if (dirp->vfs_dir) {
-		// The frontend lists no dot entries, the directory cache expects them like readdir gives them
-		if (dirp->vfs_dots < 2) {
-			safe_strncpy(entry_name,(dirp->vfs_dots++ ? ".." : "."),CROSS_LEN);
-			is_directory = true;
-			return true;
-		}
-		struct retro_vfs_dir_handle* vd = (struct retro_vfs_dir_handle*)dirp->vfs_dir;
-		const char* name;
-		do {
-			if (!host_vfs->readdir(vd)) return false;
-			name = host_vfs->dirent_get_name(vd);
-		} while (!name || !strcmp(name,".") || !strcmp(name,".."));
-		safe_strncpy(entry_name,name,CROSS_LEN);
-		is_directory = host_vfs->dirent_is_dir(vd);
-		return true;
-	}
+	if (dirp->vfs_dir) return read_vfs_entry(dirp, entry_name, entry_sname, is_directory);
 #endif
-	struct dirent* dentry = readdir(dirp->dir);
-	if (dentry==NULL) {
-		return false;
-	}
+	struct dirent* dentry;
+	std::string::size_type const prefix_lengh = prefix_local.size();
+	do {
+		dentry = readdir(dirp->dir);
+		if (dentry==NULL) return false;
+	} while ((hidenonrep && CodePageHostToGuest(dentry->d_name)==NULL) || (ignorespecial && (strlen(dentry->d_name) > prefix_lengh+5) && strncmp(dentry->d_name,prefix_local.c_str(),prefix_lengh) == 0));
 
 //	safe_strncpy(entry_name,dentry->d_name,(FILENAME_MAX<MAX_PATH)?FILENAME_MAX:MAX_PATH);	// [include stdio.h], maybe pathconf()
 	safe_strncpy(entry_name,dentry->d_name,CROSS_LEN);
+	entry_sname[0]=0;
 
 #ifdef DIRENT_HAS_D_TYPE
 	if(dentry->d_type == DT_DIR) {
@@ -514,43 +577,68 @@ bool read_directory_next(dir_information* dirp, char* entry_name, bool& is_direc
 	}
 #endif
 
-	//Maybe only for DT_UNKNOWN if DIRENT_HAD_D_TYPE..
-	static char buffer[2 * CROSS_LEN + 1] = { 0 };
-	static char split[2] = { CROSS_FILESPLIT , 0 };
+	// probably use d_type here instead of a full stat()
+	static char buffer[2*CROSS_LEN] = { 0 };
 	buffer[0] = 0;
 	strcpy(buffer,dirp->base_path);
-	size_t buflen = strlen(buffer);
-	if (buflen && buffer[buflen - 1] != CROSS_FILESPLIT ) strcat(buffer, split);
+	strcat(buffer,entry_name);
+	struct stat status;
+	if (stat(buffer,&status)==0) is_directory = (S_ISDIR(status.st_mode)>0);
+	else is_directory = false;
+
+	return true;
+}
+
+bool read_directory_next(dir_information* dirp, char* entry_name, char* entry_sname, bool& is_directory) {
+	if (!dirp) return false;
+#ifdef __LIBRETRO__
+	if (dirp->vfs_dir) return read_vfs_entry(dirp, entry_name, entry_sname, is_directory);
+#endif
+	struct dirent* dentry;
+	std::string::size_type const prefix_lengh = prefix_local.size();
+	do {
+		dentry = readdir(dirp->dir);
+		if (dentry==NULL) return false;
+	} while ((hidenonrep && CodePageHostToGuest(dentry->d_name)==NULL) || (ignorespecial && (strlen(dentry->d_name) > prefix_lengh+5) && strncmp(dentry->d_name,prefix_local.c_str(),prefix_lengh) == 0));
+
+//	safe_strncpy(entry_name,dentry->d_name,(FILENAME_MAX<MAX_PATH)?FILENAME_MAX:MAX_PATH);	// [include stdio.h], maybe pathconf()
+	safe_strncpy(entry_name,dentry->d_name,CROSS_LEN);
+	entry_sname[0]=0;
+
+#ifdef DIRENT_HAS_D_TYPE
+	if(dentry->d_type == DT_DIR) {
+		is_directory = true;
+		return true;
+	} else if(dentry->d_type == DT_REG) {
+		is_directory = false;
+		return true;
+	}
+#endif
+
+	// probably use d_type here instead of a full stat()
+	static char buffer[2*CROSS_LEN] = { 0 };
+	buffer[0] = 0;
+	strcpy(buffer,dirp->base_path);
 	strcat(buffer,entry_name);
 	struct stat status;
 
-	if (stat(buffer,&status) == 0) is_directory = (S_ISDIR(status.st_mode)>0);
+	if (stat(buffer,&status)==0) is_directory = (S_ISDIR(status.st_mode)>0);
 	else is_directory = false;
 
 	return true;
 }
 
 void close_directory(dir_information* dirp) {
-	if (!dirp) return;
 #ifdef __LIBRETRO__
-	if (dirp->vfs_dir) { host_vfs->closedir((struct retro_vfs_dir_handle*)dirp->vfs_dir); dirp->vfs_dir=NULL; return; }
+	if (dirp && dirp->vfs_dir) { lrvfs_closedir(dirp->vfs_dir); dirp->vfs_dir = NULL; return; }
 #endif
-	closedir(dirp->dir);
+	if (dirp) closedir(dirp->dir);
 }
 
 #endif
 
 FILE *fopen_wrap(const char *path, const char *mode) {
-#ifdef __LIBRETRO__
-	if (DBP_IsDosPath(path)) return host_dos_fopen(path,mode);
-	if (host_is_vfs_path(path)) return host_vfs_fopen(path,mode);
-#endif
-#if defined(WIN32) || defined(OS2)
-	;
-#elif defined (MACOSX)
-	;
-#else  
-#if defined (HAVE_REALPATH)
+#if !defined(WIN32) && !defined(OS2) && !defined(MACOSX) && defined(HAVE_REALPATH)
 	char work[CROSS_LEN] = {0};
 	strncpy(work,path,CROSS_LEN-1);
 	char* last = strrchr(work,'/');
@@ -560,7 +648,7 @@ FILE *fopen_wrap(const char *path, const char *mode) {
 			*last = 0;
 			//If this compare fails, then we are dealing with files in / 
 			//Which is outside the scope, but test anyway. 
-			//However as realpath only works for exising files. The testing is 
+			//However as realpath only works for existing files. The testing is 
 			//in that case not done against new files.
 		}
 		char* check = realpath(work,NULL);
@@ -592,11 +680,19 @@ FILE *fopen_wrap(const char *path, const char *mode) {
 	}
 */
 #endif //0 
-
-#endif //HAVE_REALPATH
 #endif
 
 	return fopen(path,mode);
 }
 
+const char* get_time(void)
+{
+    static char buf[16];
+    time_t curtime;
+    struct tm* loctime;
 
+    curtime = time(NULL);
+    loctime = localtime(&curtime);
+    strftime(buf, sizeof(buf), "%H:%M:%S", loctime);
+    return buf;
+}

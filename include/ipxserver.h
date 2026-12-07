@@ -21,12 +21,16 @@
 
 #if C_IPX
 
+#if defined(C_SDL2_NET)  && C_SDL2_NET
+#include <SDL2/SDL_net.h>
+#else
 #include "SDL_net.h"
+#endif
 
 struct packetBuffer {
-	Bit8u buffer[1024];
-	Bit16s packetSize;  // Packet size remaining in read
-	Bit16s packetRead;  // Bytes read of total packet
+	uint8_t buffer[1024];
+	int16_t packetSize;  // Packet size remaining in read
+	int16_t packetRead;  // Bytes read of total packet
 	bool inPacket;      // In packet reception flag
 	bool connected;		// Connected flag
 	bool waitsize;
@@ -38,10 +42,10 @@ struct packetBuffer {
 
 
 void IPX_StopServer();
-bool IPX_StartServer(Bit16u portnum);
+bool IPX_StartServer(uint16_t portnum);
 bool IPX_isConnectedToServer(Bits tableNum, IPaddress ** ptrAddr);
 
-Bit8u packetCRC(Bit8u *buffer, Bit16u bufSize);
+uint8_t packetCRC(uint8_t *buffer, uint16_t bufSize);
 
 #endif
 

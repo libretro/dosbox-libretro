@@ -33,12 +33,7 @@
 #endif
 #endif
 
-#ifndef DOSBOX_DOSBOX_H
-#include "dosbox.h"
-#endif
-#ifndef DOSBOX_MEM_H
 #include "mem.h"
-#endif
 
 // In Use Flag codes
 #define USEFLAG_AVAILABLE  0x00
@@ -70,7 +65,15 @@
 #endif
 
 // For Uint8 type
+#if defined(C_SDL2_NET)  && C_SDL2_NET
+#include <SDL2/SDL_net.h>
+#else
 #include "SDL_net.h"
+#endif
+
+#ifndef SDLNet_GetError
+#define SDLNet_GetError SDL_GetError
+#endif
 
 struct PackedIP {
 	Uint32 host;
@@ -98,9 +101,9 @@ struct IPXHeader {
 } GCC_ATTRIBUTE(packed);
 
 struct fragmentDescriptor {
-	Bit16u offset;
-	Bit16u segment;
-	Bit16u size;
+	uint16_t offset;
+	uint16_t segment;
+	uint16_t size;
 };
 
 #define IPXBUFFERSIZE 1424
@@ -112,42 +115,42 @@ public:
    	ECBClass *prevECB;	// Linked List
 	ECBClass *nextECB;
 	
-	Bit8u iuflag;		// Need to save data since we are not always in
-	Bit16u mysocket;	// real mode
+	uint8_t iuflag;		// Need to save data since we are not always in
+	uint16_t mysocket;	// real mode
 
-	Bit8u* databuffer;	// received data is stored here until we get called
+	uint8_t* databuffer;	// received data is stored here until we get called
 	Bitu buflen;		// by Interrupt
 
 #ifdef IPX_DEBUGMSG 
 	Bitu SerialNumber;
 #endif
 
-	ECBClass(Bit16u segment, Bit16u offset);
-	Bit16u getSocket(void);
+	ECBClass(uint16_t segment, uint16_t offset);
+	uint16_t getSocket(void);
 
-	Bit8u getInUseFlag(void);
+	uint8_t getInUseFlag(void);
 
-	void setInUseFlag(Bit8u flagval);
+	void setInUseFlag(uint8_t flagval);
 
-	void setCompletionFlag(Bit8u flagval);
+	void setCompletionFlag(uint8_t flagval);
 
-	Bit16u getFragCount(void);
+	uint16_t getFragCount(void);
 
 	bool writeData();
-	void writeDataBuffer(Bit8u* buffer, Bit16u length);
+	void writeDataBuffer(uint8_t* buffer, uint16_t length);
 
-	void getFragDesc(Bit16u descNum, fragmentDescriptor *fragDesc);
+	void getFragDesc(uint16_t descNum, fragmentDescriptor *fragDesc);
 	RealPt getESRAddr(void);
 
 	void NotifyESR(void);
 
-	void setImmAddress(Bit8u *immAddr);
-	void getImmAddress(Bit8u* immAddr);
+	void setImmAddress(uint8_t *immAddr);
+	void getImmAddress(uint8_t* immAddr);
 
 	~ECBClass();
 };
 
-// The following routines may not be needed on all systems.  On my build of SDL the IPaddress structure is 8 octects 
+// The following routines may not be needed on all systems.  On my build of SDL the IPaddress structure is 8 octets 
 // and therefore screws up my IPXheader structure since it needs to be packed.
 
 void UnpackIP(PackedIP ipPack, IPaddress * ipAddr);
@@ -156,5 +159,12 @@ void PackIP(IPaddress ipAddr, PackedIP *ipPack);
 #ifdef _MSC_VER
 #pragma pack()
 #endif
+
+enum {
+	IPX_NONE=0,
+	IPX_OLD,
+	IPX_OLD_LLC,
+	IPX_8137
+};
 
 #endif

@@ -20,57 +20,103 @@
 #include <stdlib.h>
 #include "dosbox.h"
 #include "inout.h"
+#include "logging.h"
 #include "vga.h"
 #include "debug.h"
 #include "cpu.h"
 #include "video.h"
 #include "pic.h"
 
-#ifdef __LIBRETRO__
-#include "pinhack.h"
-#endif
+extern bool dbg_event_maxscan;
+extern bool dbg_event_scanstep;
+extern bool dbg_event_hretrace;
+
+extern bool vga_render_on_demand;
+void VGA_RenderOnDemandUpTo(void);
+
+/* do not issue CPU-side I/O here -- this code emulates functions that the GDC itself carries out, not on the CPU */
+#include "cpu_io_is_forbidden.h"
 
 #define crtc(blah) vga.crtc.blah
 
 
 void VGA_MapMMIO(void);
 void VGA_UnmapMMIO(void);
+void page_flip_debug_notify();
+
+void VGA_CheckAddrShift() {
+    //Byte,word,dword mode
+    if ( IS_VGA_ARCH && crtc(underline_location) & 0x40 )
+        vga.config.addr_shift = 2u;
+    else if ( IS_EGAVGA_ARCH && crtc( mode_control) & 0x40 )
+        vga.config.addr_shift = 0u;
+    else
+        vga.config.addr_shift = 1u;
+}
 
 void vga_write_p3d5(Bitu port,Bitu val,Bitu iolen);
 Bitu DEBUG_EnableDebugger(void);
 
-void vga_write_p3d4(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
-	crtc(index) = val;
+extern bool vga_ignore_hdispend_change_if_smaller;
+
+void vga_write_p3d4(Bitu port,Bitu val,Bitu iolen) {
+    (void)iolen;//UNUSED
+    (void)port;//UNUSED
+	crtc(index)=(uint8_t)val;
 }
 
-Bitu vga_read_p3d4(Bitu /*port*/,Bitu /*iolen*/) {
+void vga_pc98_direct_cursor_pos(uint16_t address) {
+	vga.config.cursor_start = address;
+}
+
+Bitu vga_read_p3d4(Bitu port,Bitu iolen) {
+    (void)port;//UNUSED
+    (void)iolen;//UNUSED
+
+    /* NOTES: Paradise/Western Digital SVGA decodes only bits [5:0] inclusive and repeat every 0x40 */
+
 	return crtc(index);
 }
 
-void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
-//	if (crtc(index) > 0x18) LOG_MSG("VGA CRCT write %" sBitfs(X) " to reg %X",val,crtc(index));
+void vga_write_p3d5(Bitu port,Bitu val,Bitu iolen) {
+	if (vga.dosboxig.vga_reg_lockout)
+		return;
+
+    (void)port;//UNUSED
+//	if((crtc(index)!=0xe)&&(crtc(index)!=0xf)) 
+//		LOG_MSG("CRTC w #%2x val %2x",crtc(index),val);
 	switch(crtc(index)) {
 	case 0x00:	/* Horizontal Total Register */
 		if (crtc(read_only)) break;
-		crtc(horizontal_total)=val;
+		crtc(horizontal_total)=(uint8_t)val;
 		/* 	0-7  Horizontal Total Character Clocks-5 */
 		break;
 	case 0x01:	/* Horizontal Display End Register */
 		if (crtc(read_only)) break;
 		if (val != crtc(horizontal_display_end)) {
-			crtc(horizontal_display_end)=val;
-			VGA_StartResize();
+			/* we permit a configuration option that if set, means do NOT call VGA_StartResize()
+			 * if the new value is less than the current value, to protect against rapid changes
+			 * from demos like DoWhackaDo. */
+			if (vga_ignore_hdispend_change_if_smaller && val < crtc(horizontal_display_end)) {
+				/* do not call VGA_StartResize, allow change */
+				crtc(horizontal_display_end)=(uint8_t)val;
+				LOG_MSG("VGA Horz. Display End: accepting change but will not call VGA_StartResize()");
+			}
+			else {
+				crtc(horizontal_display_end)=(uint8_t)val;
+				VGA_StartResize();
+			}
 		}
 		/* 	0-7  Number of Character Clocks Displayed -1 */
 		break;
 	case 0x02:	/* Start Horizontal Blanking Register */
 		if (crtc(read_only)) break;
-		crtc(start_horizontal_blanking)=val;
+		crtc(start_horizontal_blanking)=(uint8_t)val;
 		/*	0-7  The count at which Horizontal Blanking starts */
 		break;
 	case 0x03:	/* End Horizontal Blanking Register */
 		if (crtc(read_only)) break;
-		crtc(end_horizontal_blanking)=val;
+		crtc(end_horizontal_blanking)=(uint8_t)val;
 		/*
 			0-4	Horizontal Blanking ends when the last 6 bits of the character
 				counter equals this field. Bit 5 is at 3d4h index 5 bit 7.
@@ -82,12 +128,13 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		break;
 	case 0x04:	/* Start Horizontal Retrace Register */
 		if (crtc(read_only)) break;
-		crtc(start_horizontal_retrace)=val;
+		if (crtc(start_horizontal_retrace)^(uint8_t)val) dbg_event_hretrace = true;
+		crtc(start_horizontal_retrace)=(uint8_t)val;
 		/*	0-7  Horizontal Retrace starts when the Character Counter reaches this value. */
 		break;
 	case 0x05:	/* End Horizontal Retrace Register */
 		if (crtc(read_only)) break;
-		crtc(end_horizontal_retrace)=val;
+		crtc(end_horizontal_retrace)=(uint8_t)val;
 		/*
 			0-4	Horizontal Retrace ends when the last 5 bits of the character counter
 				equals this value.
@@ -99,7 +146,7 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 	case 0x06: /* Vertical Total Register */
 		if (crtc(read_only)) break;
 		if (val != crtc(vertical_total)) {
-			crtc(vertical_total)=val;
+			crtc(vertical_total)=(uint8_t)val;
 			VGA_StartResize();
 		}
 		/*	0-7	Lower 8 bits of the Vertical Total. Bit 8 is found in 3d4h index 7
@@ -108,13 +155,14 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		*/
 		break;
 	case 0x07:	/* Overflow Register */
+		if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
 		//Line compare bit ignores read only */
 		vga.config.line_compare=(vga.config.line_compare & 0x6ff) | (val & 0x10) << 4;
 		if (crtc(read_only)) break;
 		if ((vga.crtc.overflow ^ val) & 0xd6) {
-			crtc(overflow)=val;
+			crtc(overflow)=(uint8_t)val;
 			VGA_StartResize();
-		} else crtc(overflow)=val;
+		} else crtc(overflow)=(uint8_t)val;
 		/*
 			0  Bit 8 of Vertical Total (3d4h index 6)
 			1  Bit 8 of Vertical Display End (3d4h index 12h)
@@ -127,7 +175,8 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		*/
 		break;
 	case 0x08:	/* Preset Row Scan Register */
-		crtc(preset_row_scan)=val;
+		if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
+		crtc(preset_row_scan)=(uint8_t)val;
 		vga.config.hlines_skip=val&31;
 		if (IS_VGA_ARCH) vga.config.bytes_skip=(val>>5)&3;
 		else vga.config.bytes_skip=0;
@@ -141,40 +190,41 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		*/
 		break;
 	case 0x09: /* Maximum Scan Line Register */
-		if (IS_VGA_ARCH)
-			vga.config.line_compare=(vga.config.line_compare & 0x5ff)|(val&0x40)<<3;
-
-		if (IS_VGA_ARCH && (svgaCard==SVGA_None) && (vga.mode==M_EGA || vga.mode==M_VGA)) {
-			// in vgaonly mode we take special care of line repeats (excluding CGA modes)
-			if ((vga.crtc.maximum_scan_line ^ val) & 0x20) {
-				crtc(maximum_scan_line)=val;
-				VGA_StartResize();
-			} else {
-				crtc(maximum_scan_line)=val;
-			}
-			vga.draw.address_line_total = (val &0x1F) + 1;
-			if (val&0x80) vga.draw.address_line_total*=2;
-		} else {
-			if ((vga.crtc.maximum_scan_line ^ val) & 0xbf) {
-				crtc(maximum_scan_line)=val;
-				VGA_StartResize();
-			} else {
-				crtc(maximum_scan_line)=val;
-			}
+	{
+		if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
+		if (IS_VGA_ARCH) {
+			vga.config.line_compare &= 0x5ff;
+			vga.config.line_compare |= (val&0x40)<<3;
+		} else if(machine==MCH_EGA) {
+			val &= 0x7f; // EGA ignores the doublescan bit
 		}
+		uint8_t old = crtc(maximum_scan_line);
+		crtc(maximum_scan_line) = (uint8_t)val;
+
+		unsigned char chk = 0x20;
+
+		if (!vga.draw.doublescan_set)
+			chk |= 0x81; /* doublescan + LSB of maximum scanline */
+
+		if ((old ^ val) & chk) VGA_StartResize();
+		vga.draw.address_line_total = (val & 0x1F) + 1;
+		if (val&0x80) vga.draw.address_line_total *= 2;
 		/*
-			0-4	Number of scan lines in a character row -1. In graphics modes this is
-				the number of times (-1) the line is displayed before passing on to
-				the next line (0: normal, 1: double, 2: triple...).
-				This is independent of bit 7, except in CGA modes which seems to
-				require this field to be 1 and bit 7 to be set to work.
-			5	Bit 9 of Start Vertical Blanking
-			6	Bit 9 of Line Compare Register
-			7	Doubles each scan line if set. I.e. displays 200 lines on a 400 display.
-		*/
+		   0-4	Number of scan lines in a character row -1. In graphics modes this is
+		   the number of times (-1) the line is displayed before passing on to
+		   the next line (0: normal, 1: double, 2: triple...).
+		   This is independent of bit 7, except in CGA modes which seems to
+		   require this field to be 1 and bit 7 to be set to work.
+		   5	Bit 9 of Start Vertical Blanking
+		   6	Bit 9 of Line Compare Register
+		   7	Doubles each scan line if set. I.e. displays 200 lines on a 400 display.
+		   */
+		if ((old^val)&0x9F/*number of lines+double*/) dbg_event_maxscan = true;
 		break;
+	}
 	case 0x0A:	/* Cursor Start Register */
-		crtc(cursor_start)=val;
+		if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
+		crtc(cursor_start)=(uint8_t)val;
 		vga.draw.cursor.sline=val&0x1f;
 		if (IS_VGA_ARCH) vga.draw.cursor.enabled=!(val&0x20);
 		else vga.draw.cursor.enabled=true;
@@ -184,7 +234,8 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		*/
 		break;
 	case 0x0B:	/* Cursor End Register */
-		crtc(cursor_end)=val;
+		if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
+		crtc(cursor_end)=(uint8_t)val;
 		vga.draw.cursor.eline=val&0x1f;
 		vga.draw.cursor.delay=(val>>5)&0x3;
 
@@ -194,36 +245,39 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		*/
 		break;
 	case 0x0C:	/* Start Address High Register */
-#if defined(__LIBRETRO__) && defined(WITH_PINHACK)
-		if (pinhack.trigger && pinhack.active) val=0;
-#endif
-		crtc(start_address_high)=val;
+		vga.draw.must_draw_again = true; // takes effect NEXT frame, not current frame!
+		crtc(start_address_high)=(uint8_t)val;
 		vga.config.display_start=(vga.config.display_start & 0xFF00FF)| (val << 8);
 		/* 0-7  Upper 8 bits of the start address of the display buffer */
+		page_flip_debug_notify();
 		break;
 	case 0x0D:	/* Start Address Low Register */
-#if defined(__LIBRETRO__) && defined(WITH_PINHACK)
-		if (pinhack.trigger && pinhack.active) val=0;
-#endif
-		crtc(start_address_low)=val;
+		vga.draw.must_draw_again = true; // takes effect NEXT frame, not current frame!
+		crtc(start_address_low)=(uint8_t)val;
 		vga.config.display_start=(vga.config.display_start & 0xFFFF00)| val;
 		/*	0-7	Lower 8 bits of the start address of the display buffer */
+		page_flip_debug_notify();
 		break;
 	case 0x0E:	/*Cursor Location High Register */
-		crtc(cursor_location_high)=val;
+		if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
+		crtc(cursor_location_high)=(uint8_t)val;
 		vga.config.cursor_start&=0xff00ff;
 		vga.config.cursor_start|=val << 8;
 		/*	0-7  Upper 8 bits of the address of the cursor */
+		/* S3 86C928 emulation: In "enhanced mode" (256-color SVGA), this register is also used to hold the hardware cursor foreground
+		 * color index [http://hackipedia.org/browse.cgi/Computer/Platform/PC%2c%20IBM%20compatible/Video/VGA/SVGA/S3%20Graphics%2c%20Ltd/S3%2086C928%20GUI%20Accelerator%20%281992%2d09%29%2epdf] */
 		break;
 	case 0x0F:	/* Cursor Location Low Register */
-//TODO update cursor on screen
-		crtc(cursor_location_low)=val;
+		if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
+		crtc(cursor_location_low)=(uint8_t)val;
 		vga.config.cursor_start&=0xffff00;
 		vga.config.cursor_start|=val;
 		/*	0-7  Lower 8 bits of the address of the cursor */
+		/* S3 86C928 emulation: In "enhanced mode" (256-color SVGA), this register is also used to hold the hardware cursor background
+		 * color index [http://hackipedia.org/browse.cgi/Computer/Platform/PC%2c%20IBM%20compatible/Video/VGA/SVGA/S3%20Graphics%2c%20Ltd/S3%2086C928%20GUI%20Accelerator%20%281992%2d09%29%2epdf] */
 		break;
 	case 0x10:	/* Vertical Retrace Start Register */
-		crtc(vertical_retrace_start)=val;
+		crtc(vertical_retrace_start)=(uint8_t)val;
 		/*
 			0-7	Lower 8 bits of Vertical Retrace Start. Vertical Retrace starts when
 			the line counter reaches this value. Bit 8 is found in 3d4h index 7
@@ -231,7 +285,7 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		*/
 		break;
 	case 0x11:	/* Vertical Retrace End Register */
-		crtc(vertical_retrace_end)=val;
+		crtc(vertical_retrace_end)=(uint8_t)val;
 
 		if (IS_EGAVGA_ARCH && !(val & 0x10)) {
 			vga.draw.vret_triggered=false;
@@ -257,10 +311,10 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 				// if they are reverted in a short timeframe
 				PIC_RemoveEvents(VGA_SetupDrawing);
 				vga.draw.resizing=false;
-				crtc(vertical_display_end)=val;
+				crtc(vertical_display_end)=(uint8_t)val;
 				VGA_StartResize(150);
 			} else {
-				crtc(vertical_display_end)=val;
+				crtc(vertical_display_end)=(uint8_t)val;
 				VGA_StartResize();
 			}
 		}
@@ -271,7 +325,9 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		*/
 		break;
 	case 0x13:	/* Offset register */
-		crtc(offset)=val;
+		if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
+		if (crtc(offset)^val) dbg_event_scanstep = true;
+		crtc(offset)=(uint8_t)val;
 		vga.config.scan_len&=0x300;
 		vga.config.scan_len|=val;
 		VGA_CheckScanLength();
@@ -281,18 +337,10 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		*/
 		break;
 	case 0x14:	/* Underline Location Register */
-		crtc(underline_location)=val;
-		if (IS_VGA_ARCH) {
-			//Byte,word,dword mode
-			if ( crtc(underline_location) & 0x20 )
-				vga.config.addr_shift = 2;
-			else if ( crtc( mode_control) & 0x40 )
-				vga.config.addr_shift = 0;
-			else
-				vga.config.addr_shift = 1;
-		} else {
-			vga.config.addr_shift = 1;
-		}
+		if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
+		crtc(underline_location)=(uint8_t)val;
+		VGA_CheckAddrShift();
+		VGA_CheckScanLength();
 		/*
 			0-4	Position of underline within Character cell.
 			5	If set memory address is only changed every fourth character clock.
@@ -301,7 +349,7 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		break;
 	case 0x15:	/* Start Vertical Blank Register */
 		if (val!=crtc(start_vertical_blanking)) {
-			crtc(start_vertical_blanking)=val;
+			crtc(start_vertical_blanking)=(uint8_t)val;
 			VGA_StartResize();
 		}
 		/*
@@ -312,7 +360,7 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		break;
 	case 0x16:	/*  End Vertical Blank Register */
 		if (val!=crtc(end_vertical_blanking)) {
-			crtc(end_vertical_blanking)=val;
+			crtc(end_vertical_blanking)=(uint8_t)val;
 			VGA_StartResize();
 		}
 		/*
@@ -322,23 +370,16 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		*/
 		break;
 	case 0x17:	/* Mode Control Register */
-		crtc(mode_control)=val;
-		vga.tandy.line_mask = (~val) & 3;
-		//Byte,word,dword mode
-		if ( crtc(underline_location) & 0x20 )
-			vga.config.addr_shift = 2;
-		else if ( crtc( mode_control) & 0x40 )
-			vga.config.addr_shift = 0;
-		else
-			vga.config.addr_shift = 1;
+		if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
+		crtc(mode_control)=(uint8_t)val;
+		vga.tandy.line_mask = (~val) & 3u;
+		vga.tandy.line_shift = vga.tandy.line_mask ? 13u : 0u;
+		vga.tandy.addr_mask = ~0u;
+		vga.tandy.addr_mask &= ~(vga.tandy.line_mask << 13u);
 
-		if ( vga.tandy.line_mask ) {
-			vga.tandy.line_shift = 13;
-			vga.tandy.addr_mask = (1 << 13) - 1;
-		} else {
-			vga.tandy.addr_mask = ~0;
-			vga.tandy.line_shift = 0;
-		}
+		VGA_CheckAddrShift();
+		VGA_CheckScanLength();
+
 		//Should we really need to do a determinemode here?
 //		VGA_DetermineMode();
 		/*
@@ -358,7 +399,8 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 		*/
 		break;
 	case 0x18:	/* Line Compare Register */
-		crtc(line_compare)=val;
+		if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
+		crtc(line_compare)=(uint8_t)val;
 		vga.config.line_compare=(vga.config.line_compare & 0x700) | val;
 		/*
 			0-7	Lower 8 bits of the Line Compare. When the Line counter reaches this
@@ -377,8 +419,17 @@ void vga_write_p3d5(Bitu /*port*/,Bitu val,Bitu iolen) {
 	}
 }
 
-Bitu vga_read_p3d5(Bitu /*port*/,Bitu iolen) {
-//	LOG_MSG("VGA CRCT read from reg %X",crtc(index));
+
+Bitu vga_read_p3d5x(Bitu port,Bitu iolen);
+Bitu vga_read_p3d5(Bitu port,Bitu iolen) {
+	Bitu retval = vga_read_p3d5x(port,iolen);
+//	LOG_MSG("CRTC r #%2x val %2x",crtc(index),retval);
+	return retval;
+}
+
+Bitu vga_read_p3d5x(Bitu port,Bitu iolen) {
+    (void)iolen;//UNUSED
+    (void)port;//UNUSED
 	switch(crtc(index)) {
 	case 0x00:	/* Horizontal Total Register */
 		return crtc(horizontal_total);
@@ -440,5 +491,22 @@ Bitu vga_read_p3d5(Bitu /*port*/,Bitu iolen) {
 	}
 }
 
+// save state support 
+void POD_Save_VGA_Crtc( std::ostream& stream )
+{
+	// - pure struct data
+	WRITE_POD( &vga.crtc, vga.crtc );
+ 
+ 
+	// no static globals found
+}
 
 
+void POD_Load_VGA_Crtc( std::istream& stream )
+{
+	// - pure struct data
+	READ_POD( &vga.crtc, vga.crtc );
+
+
+	// no static globals found
+}

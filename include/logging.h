@@ -18,80 +18,75 @@
 
 #ifndef DOSBOX_LOGGING_H
 #define DOSBOX_LOGGING_H
+
+#include "config.h"
+
 enum LOG_TYPES {
-	LOG_ALL,
-	LOG_VGA, LOG_VGAGFX,LOG_VGAMISC,LOG_INT10,
-	LOG_SB,LOG_DMACONTROL,
-	LOG_FPU,LOG_CPU,LOG_PAGING,
-	LOG_FCB,LOG_FILES,LOG_IOCTL,LOG_EXEC,LOG_DOSMISC,
-	LOG_PIT,LOG_KEYBOARD,LOG_PIC,
-	LOG_MOUSE,LOG_BIOS,LOG_GUI,LOG_MISC,
-	LOG_IO,
-	LOG_PCI,
-	LOG_VOODOO,
-	LOG_MAX
+    LOG_ALL,
+    LOG_BIOS,
+    LOG_CPU,
+    LOG_DMACONTROL,
+    LOG_DOSMISC,
+    LOG_EXEC,
+    LOG_FCB,
+    LOG_FILES,
+    LOG_FPU,
+    LOG_GUI,
+    LOG_INT10,
+    LOG_IO,
+    LOG_IOCTL,
+    LOG_KEYBOARD,
+    LOG_MISC,
+    LOG_MOUSE,
+    LOG_PAGING,
+    LOG_PCI,
+    LOG_PIC,
+    LOG_PIT,
+    LOG_SB,
+    LOG_VGA,
+    LOG_VGAGFX,
+    LOG_VGAMISC,
+    LOG_VOODOO,
+    LOG_MAX
 };
 
 enum LOG_SEVERITIES {
+	LOG_DEBUG,
 	LOG_NORMAL,
 	LOG_WARN,
-	LOG_ERROR
+	LOG_ERROR,
+	LOG_FATAL,
+	LOG_NEVER
 };
 
-#if C_DEBUG
-class LOG 
-{ 
+struct _LogGroup {
+	char const* front;
+	enum LOG_SEVERITIES min_severity;
+};
+
+extern _LogGroup loggrp[LOG_MAX];
+
+class LOG
+{
 	LOG_TYPES       d_type;
 	LOG_SEVERITIES  d_severity;
 public:
-
-	LOG (LOG_TYPES type , LOG_SEVERITIES severity):
+	LOG(LOG_TYPES type , LOG_SEVERITIES severity):
 		d_type(type),
 		d_severity(severity)
-		{}
-	void operator() (char const* buf, ...) GCC_ATTRIBUTE(__format__(__printf__, 2, 3));  //../src/debug/debug_gui.cpp
+    {}
 
+	static void ParseEnableSetting(_LogGroup &group,const char *setting);
+	static void SetupConfigSection();
+	static void EarlyInit();
+	static void Init();
+	static void Exit();
+
+	void operator() (char const* format, ...) GCC_ATTRIBUTE(__format__(__printf__, 2, 3));  //../src/debug/debug_gui.cpp
 };
 
-void DEBUG_ShowMsg(char const* format,...) GCC_ATTRIBUTE(__format__(__printf__, 1, 2));
-#define LOG_MSG DEBUG_ShowMsg
+void					DEBUG_ShowMsg(char const* format,...) GCC_ATTRIBUTE(__format__(__printf__, 1, 2));
 
-#else  //C_DEBUG
-
-struct LOG
-{
-	LOG(LOG_TYPES , LOG_SEVERITIES )										{ }
-	void operator()(char const* )													{ }
-	void operator()(char const* , double )											{ }
-	void operator()(char const* , double , double )								{ }
-	void operator()(char const* , double , double , double )					{ }
-	void operator()(char const* , double , double , double , double )					{ }
-	void operator()(char const* , double , double , double , double , double )					{ }
-	void operator()(char const* , double , double , double , double , double , double )					{ }
-	void operator()(char const* , double , double , double , double , double , double , double)					{ }
-
-
-
-	void operator()(char const* , char const* )									{ }
-	void operator()(char const* , char const* , double )							{ }
-	void operator()(char const* , char const* , double ,double )				{ }
-	void operator()(char const* , double , char const* )						{ }
-	void operator()(char const* , double , double, char const* )						{ }
-	void operator()(char const* , char const*, char const*)				{ }
-
-	void operator()(char const* , double , double , double , char const* )					{ }
-	void operator()(char const* , double, char const*, double, double )				{}
-}; //add missing operators to here
-	//try to avoid anything smaller than bit32...
-#ifdef __LIBRETRO__
-#include "log.h"
-#define LOG_MSG retro::dosboxLogMsgHandler
-#else
-void GFX_ShowMsg(char const* format,...) GCC_ATTRIBUTE(__format__(__printf__, 1, 2));
-#define LOG_MSG GFX_ShowMsg
-#endif
-
-#endif //C_DEBUG
-
+#define LOG_MSG				DEBUG_ShowMsg
 
 #endif //DOSBOX_LOGGING_H

@@ -32,19 +32,20 @@ namespace Adlib {
 
 class Timer {
 	//Rounded down start time
-	double start;
+	double start = 0;
 	//Time when you overflow
-	double trigger;
+	double trigger = 0;
 	//Clock interval
-	double clockInterval;
+	double clockInterval = 0;
 	//cycle interval
-	double counterInterval;
-	Bit8u counter;
-	bool enabled;
-	bool overflow;
-	bool masked;
+	double counterInterval = 0;
+	uint8_t counter = 0;
+	bool masked = false;
 public:
-	Timer( Bit16s micros ) {
+	bool enabled = false;
+	bool overflow = false;
+
+	Timer( int16_t micros ) {
 		overflow = false;
 		enabled = false;
 		masked = false;
@@ -78,10 +79,22 @@ public:
 		overflow = false;
 	}
 
-	void SetCounter(Bit8u val) {
+	void SetCounter(uint8_t val) {
 		counter = val;
 		//Interval for next cycle
 		counterInterval = (256 - counter) * clockInterval;
+	}
+
+	uint8_t GetCounter() {
+		return counter;
+	}
+
+	bool IsMasked() {
+		return masked;
+	}
+
+	bool IsEnabled() {
+		return enabled;
 	}
 
 	void SetMask(bool set) {
@@ -112,11 +125,15 @@ struct Chip {
 	//Last selected register
 	Timer timer0, timer1;
 	//Check for it being a write to the timer
-	bool Write( Bit32u addr, Bit8u val );
+	bool Write( uint32_t reg, uint8_t val );
 	//Read the current timer state, will use current double
-	Bit8u Read( );
+	uint8_t Read( );
+	uint8_t *ReadbackReg( uint32_t reg, uint8_t *ret );
 
 	Chip();
+	//poll counter
+	double last_poll = 0;
+	unsigned int poll_counter = 0;
 };
 
 //The type of handler this is
@@ -124,60 +141,69 @@ typedef enum {
 	MODE_OPL2,
 	MODE_DUALOPL2,
 	MODE_OPL3,
-	MODE_OPL3GOLD
+	MODE_OPL3GOLD,
+	MODE_ESFM
 } Mode;
 
 class Handler {
 public:
 	//Write an address to a chip, returns the address the chip sets
-	virtual Bit32u WriteAddr( Bit32u port, Bit8u val ) = 0;
+	virtual uint32_t WriteAddr( uint32_t port, uint8_t val ) = 0;
 	//Write to a specific register in the chip
-	virtual void WriteReg( Bit32u addr, Bit8u val ) = 0;
+	virtual void WriteReg( uint32_t addr, uint8_t val ) = 0;
+	//Read back a specific register in the chip (ESFM-specific)
+	virtual uint8_t ReadbackReg( uint32_t reg ) {(void)reg; return 0xff;}
+	//Sets the card back to emulation mode if it was in native mode (ESFM-specific)
+	virtual void ESFMSetEmulationMode() {};
 	//Generate a certain amount of samples
 	virtual void Generate( MixerChannel* chan, Bitu samples ) = 0;
 	//Initialize at a specific sample rate and mode
 	virtual void Init( Bitu rate ) = 0;
+	virtual void SaveState( std::ostream& stream ) { (void)stream; }
+	virtual void LoadState( std::istream& stream ) { (void)stream; }
+
 	virtual ~Handler() {
 	}
 };
 
 //The cache for 2 chips or an opl3
-typedef Bit8u RegisterCache[512];
+typedef uint8_t RegisterCache[512];
 
 //Internal class used for dro capturing
 class Capture;
 
 class Module: public Module_base {
-	IO_ReadHandleObject ReadHandler[3];
-	IO_WriteHandleObject WriteHandler[3];
+	IO_ReadHandleObject ReadHandler[12];
+	IO_WriteHandleObject WriteHandler[12];
 	MixerObject mixerObject;
 
 	//Mode we're running in
-	Mode mode;
+	Mode mode = MODE_OPL2;
 	//Last selected address in the chip for the different modes
 	union {
-		Bit32u normal;
-		Bit8u dual[2];
-	} reg;
+		uint32_t normal;
+		uint8_t dual[2];
+	} reg = {};
 	struct {
 		bool active;
-		Bit8u index;
-		Bit8u lvol;
-		Bit8u rvol;
+		uint8_t index;
+		uint8_t lvol;
+		uint8_t rvol;
 		bool mixer;
-	} ctrl;
-	void CacheWrite( Bit32u reg, Bit8u val );
-	void DualWrite( Bit8u index, Bit8u reg, Bit8u val );
-	void CtrlWrite( Bit8u val );
+	} ctrl = {};
+	void CacheWrite( uint32_t reg, uint8_t val );
+	void DualWrite( uint8_t index, uint8_t reg, uint8_t val );
+	void CtrlWrite( uint8_t val );
 	Bitu CtrlRead( void );
 public:
 	static OPL_Mode oplmode;
-	MixerChannel* mixerChan;
-	Bit32u lastUsed;				//Ticks when adlib was last used to turn of mixing after a few second
+	MixerChannel* mixerChan = NULL;
+	uint32_t lastUsed = 0;				//Ticks when adlib was last used to turn of mixing after a few second
+	bool esfm_nativemode = false;			// When using MODE_ESFM, whether the synth is in native mode or not - affects port mapping
 
-	Handler* handler;				//Handler that will generate the sound
-	RegisterCache cache;
-	Capture* capture;
+	Handler* handler = NULL;				//Handler that will generate the sound
+	RegisterCache cache = {};
+	Capture* capture = NULL;
 	Chip	chip[2];
 
 	//Handle port writes
@@ -185,7 +211,11 @@ public:
 	Bitu PortRead( Bitu port, Bitu iolen );
 	void Init( Mode m );
 
-	Module( Section* configuration); 
+	// savestate support
+	virtual void SaveState( std::ostream& stream );
+	virtual void LoadState( std::istream& stream );
+
+	Module( Section* configuration);
 	~Module();
 };
 

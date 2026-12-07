@@ -22,22 +22,27 @@
 /* underlying clock rate in HZ */
 #include <SDL.h>
 
-#define PIT_TICK_RATE 1193182
+#define PIT_TICK_RATE_IBM 1193182
 
-#ifdef __LIBRETRO__
-#include "fake_timing.h"
-#define GetTicks() fakeGetTicks()
-#else
+#define PIT_TICK_RATE_PC98_8MHZ 1996800
+
+#define PIT_TICK_RATE_PC98_10MHZ 2457600
+
+extern unsigned long PIT_TICK_RATE;
+
 #define GetTicks() SDL_GetTicks()
-#endif
 
 typedef void (*TIMER_TickHandler)(void);
 
-/* Register a function that gets called everytime if 1 or more ticks pass */
+/* Register a function that gets called every time if 1 or more ticks pass */
 void TIMER_AddTickHandler(TIMER_TickHandler handler);
 void TIMER_DelTickHandler(TIMER_TickHandler handler);
 
-/* This will add 1 milliscond to all timers */
+/* This will add 1 millisecond to all timers */
 void TIMER_AddTick(void);
+
+/* Functions for the system control port 61h */
+bool TIMER_GetOutput2();
+void TIMER_SetGate2(bool in);
 
 #endif

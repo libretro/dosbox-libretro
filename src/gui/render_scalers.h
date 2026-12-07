@@ -22,31 +22,9 @@
 //#include "render.h"
 #include "video.h"
 
-#define SCALER_MAX_MUL_WIDTH  3
-#define SCALER_MAX_MUL_HEIGHT 3
-
-#if RENDER_USE_ADVANCED_SCALERS>0
-#define SCALER_MAXWIDTH 	1280 
-#define SCALER_MAXHEIGHT	1024
-#define SCALER_MAXX     	4096
-#else
-// reduced to save some memory
-#define SCALER_MAXWIDTH 	800 
+//remove these, but first src/output/output_gamelink.cpp needs to stop using these
+#define SCALER_MAXWIDTH		800
 #define SCALER_MAXHEIGHT	600
-#define SCALER_MAXX     	2048
-#endif
-
-#if (SCALER_MAX_MUL_WIDTH * SCALER_MAXWIDTH) > SCALER_MAXX
-#define SCALER_MAXLINE_WIDTH SCALER_MAXX
-#else 
-#define SCALER_MAXLINE_WIDTH (SCALER_MAX_MUL_WIDTH * SCALER_MAXWIDTH)
-#endif
-
-
-#if RENDER_USE_ADVANCED_SCALERS>1
-#define SCALER_COMPLEXWIDTH 	800
-#define SCALER_COMPLEXHEIGHT	600
-#endif
 
 #define SCALER_BLOCKSIZE	16
 
@@ -68,6 +46,7 @@ typedef enum scalerOperation {
 	scalerOpTV,
 	scalerOpRGB,
 	scalerOpScan,
+	scalerOpGray,
 #endif
 	scalerLast
 } scalerOperation_t;
@@ -75,29 +54,46 @@ typedef enum scalerOperation {
 typedef void (*ScalerLineHandler_t)(const void *src);
 typedef void (*ScalerComplexHandler_t)(void);
 
-extern Bit8u Scaler_Aspect[];
-extern Bit8u diff_table[];
+extern uint8_t diff_table[];
+extern uint8_t *Scaler_Aspect;
 extern Bitu Scaler_ChangedLineIndex;
-extern Bit16u Scaler_ChangedLines[];
+extern uint16_t *Scaler_ChangedLines;
 #if RENDER_USE_ADVANCED_SCALERS>1
-/* Not entirely happy about those +2's since they make a non power of 2, with muls instead of shift */
-typedef Bit8u scalerChangeCache_t [SCALER_COMPLEXHEIGHT][SCALER_COMPLEXWIDTH / SCALER_BLOCKSIZE] ;
-typedef union {
-	Bit32u b32	[SCALER_COMPLEXHEIGHT] [SCALER_COMPLEXWIDTH];
-	Bit16u b16	[SCALER_COMPLEXHEIGHT] [SCALER_COMPLEXWIDTH];
-	Bit8u b8	[SCALER_COMPLEXHEIGHT] [SCALER_COMPLEXWIDTH];
-} scalerFrameCache_t;
+
+//typedef uint8_t scalerChangeCache_t [SCALER_COMPLEXHEIGHT][SCALER_COMPLEXWIDTH / SCALER_BLOCKSIZE];
+template <typename T> struct scct_t {
+	unsigned int pitch,width;
+	uint8_t* d;
+
+	inline T *operator[](unsigned int y) { return (T*)(d + (y * pitch)); }
+};
+typedef scct_t<uint8_t> scalerChangeCache_t;
+
+union scalerFrameCache_t {
+	// an unsigned int and a pointer, regardless of pointer type, is always the same size
+	template <typename T> struct ctd_t {
+		unsigned int pitch,width;
+		uint8_t* d;
+
+		inline T *operator[](unsigned int y) { return (T*)(d + (y * pitch)); }
+	};
+
+	ctd_t<uint32_t> b32;
+	ctd_t<uint16_t> b16;
+	ctd_t<uint8_t> b8;
+};
 #endif
-typedef union {
-	Bit32u b32	[SCALER_MAXHEIGHT] [SCALER_MAXWIDTH];
-	Bit16u b16	[SCALER_MAXHEIGHT] [SCALER_MAXWIDTH];
-	Bit8u b8	[SCALER_MAXHEIGHT] [SCALER_MAXWIDTH];
-} scalerSourceCache_t;
-extern scalerSourceCache_t scalerSourceCache;
 #if RENDER_USE_ADVANCED_SCALERS>1
 extern scalerChangeCache_t scalerChangeCache;
 #endif
 typedef ScalerLineHandler_t ScalerLineBlock_t[5][4];
+
+extern bool useTraditionalRenderCache;
+extern unsigned char *scalerSourceCacheBuffer;
+extern unsigned int scalerSourceCacheBufferSize;
+
+void scalerSourceCacheBufferFree(void);
+bool scalerSourceCacheBufferAlloc(unsigned int p,unsigned int h);
 
 typedef struct {
 	const char *name;
@@ -126,13 +122,29 @@ extern ScalerSimpleBlock_t ScaleNormalDw;
 extern ScalerSimpleBlock_t ScaleNormalDh;
 extern ScalerSimpleBlock_t ScaleNormal2x;
 extern ScalerSimpleBlock_t ScaleNormal3x;
+extern ScalerSimpleBlock_t ScaleNormal4x;
+extern ScalerSimpleBlock_t ScaleNormal5x;
+extern ScalerSimpleBlock_t ScaleNormal2xDw;
+extern ScalerSimpleBlock_t ScaleNormal2xDh;
 #if RENDER_USE_ADVANCED_SCALERS>0
 extern ScalerSimpleBlock_t ScaleTV2x;
+extern ScalerSimpleBlock_t ScaleTV2xDw;
+extern ScalerSimpleBlock_t ScaleTVDh;
 extern ScalerSimpleBlock_t ScaleTV3x;
+extern ScalerSimpleBlock_t ScaleTV3xDw;
 extern ScalerSimpleBlock_t ScaleRGB2x;
+extern ScalerSimpleBlock_t ScaleRGB2xDw;
 extern ScalerSimpleBlock_t ScaleRGB3x;
+extern ScalerSimpleBlock_t ScaleRGB3xDw;
 extern ScalerSimpleBlock_t ScaleScan2x;
+extern ScalerSimpleBlock_t ScaleScan2xDw;
+extern ScalerSimpleBlock_t ScaleScanDh;
 extern ScalerSimpleBlock_t ScaleScan3x;
+extern ScalerSimpleBlock_t ScaleScan3xDw;
+extern ScalerSimpleBlock_t ScaleGrayNormal;
+extern ScalerSimpleBlock_t ScaleGrayDw;
+extern ScalerSimpleBlock_t ScaleGrayDh;
+extern ScalerSimpleBlock_t ScaleGray2x;
 #endif
 /* Complex scalers */
 #if RENDER_USE_ADVANCED_SCALERS>2

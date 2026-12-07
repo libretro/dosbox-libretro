@@ -35,25 +35,25 @@
 //My mixer channel
 static MixerChannel * cms_chan;
 //Timer to disable the channel after a while
-static Bit32u lastWriteTicks;
-static Bit32u cmsBase;
+static uint32_t lastWriteTicks;
+static uint32_t cmsBase;
 static saa1099_device* device[2];
 
 static void write_cms(Bitu port, Bitu val, Bitu /* iolen */) {
 	if(cms_chan && (!cms_chan->enabled)) cms_chan->Enable(true);
-	lastWriteTicks = PIC_Ticks;
+	lastWriteTicks = (uint32_t)PIC_Ticks;
 	switch ( port - cmsBase ) {
 	case 1:
-		device[0]->control_w(0, 0, val);
+		device[0]->control_w(0, 0, (u8)val);
 		break;
 	case 0:
-		device[0]->data_w(0, 0, val);
+		device[0]->data_w(0, 0, (u8)val);
 		break;
 	case 3:
-		device[1]->control_w(0, 0, val);
+		device[1]->control_w(0, 0, (u8)val);
 		break;
 	case 2:
-		device[1]->data_w(0, 0, val);
+		device[1]->data_w(0, 0, (u8)val);
 		break;
 	}
 }
@@ -73,16 +73,16 @@ static void CMS_CallBack(Bitu len) {
 			cms_chan->Enable( false );
 			return;
 		}
-		Bit32s result[BUFFER_SIZE][2];
-		Bit16s work[2][BUFFER_SIZE];
-		Bit16s* buffers[2] = { work[0], work[1] };
+		int32_t result[BUFFER_SIZE][2];
+		int16_t work[2][BUFFER_SIZE];
+		int16_t* buffers[2] = { work[0], work[1] };
 		device_sound_interface::sound_stream stream;
-		device[0]->sound_stream_update(stream, 0, buffers, len);
+		device[0]->sound_stream_update(stream, nullptr, buffers, (int)len);
 		for (Bitu i = 0; i < len; i++) {
 			result[i][0] = work[0][i];
 			result[i][1] = work[1][i];
 		}
-		device[1]->sound_stream_update(stream, 0, buffers, len);
+		device[1]->sound_stream_update(stream, nullptr, buffers, (int)len);
 		for (Bitu i = 0; i < len; i++) {
 			result[i][0] += work[0][i];
 			result[i][1] += work[1][i];
@@ -92,19 +92,19 @@ static void CMS_CallBack(Bitu len) {
 }
 
 // The Gameblaster detection
-static Bit8u cms_detect_register = 0xff;
+static uint8_t cms_detect_register = 0xff;
 
 static void write_cms_detect(Bitu port, Bitu val, Bitu /* iolen */) {
 	switch ( port - cmsBase ) {
 	case 0x6:
 	case 0x7:
-		cms_detect_register = val;
+		cms_detect_register = (uint8_t)val;
 		break;
 	}
 }
 
 static Bitu read_cms_detect(Bitu port, Bitu /* iolen */) {
-	Bit8u retval = 0xff;
+	uint8_t retval = 0xff;
 	switch ( port - cmsBase ) {
 	case 0x4:
 		retval = 0x7f;
@@ -128,8 +128,8 @@ private:
 public:
 	CMS(Section* configuration):Module_base(configuration) {
 		Section_prop * section = static_cast<Section_prop *>(configuration);
-		Bitu sampleRate = section->Get_int( "oplrate" );
-		cmsBase = section->Get_hex("sbbase");
+		Bitu sampleRate = (Bitu)section->Get_int( "oplrate" );
+		cmsBase = (uint32_t)section->Get_hex("sbbase");
 		WriteHandler.Install( cmsBase, write_cms, IO_MB, 4 );
 
 		// A standalone Gameblaster has a magic chip on it which is
@@ -142,12 +142,12 @@ public:
 
 		/* Register the Mixer CallBack */
 		cms_chan = MixerChan.Install(CMS_CallBack,sampleRate,"CMS");
-	
-		lastWriteTicks = PIC_Ticks;
+
+		lastWriteTicks = (uint32_t)PIC_Ticks;
 
 		machine_config config;
-		device[0] = new saa1099_device(config, "", 0, MASTER_CLOCK);
-		device[1] = new saa1099_device(config, "", 0, MASTER_CLOCK);
+		device[0] = new saa1099_device(config, "", nullptr, MASTER_CLOCK);
+		device[1] = new saa1099_device(config, "", nullptr, MASTER_CLOCK);
 
 		// Necessary for correct pitch, reevaluate if MAME sound source is updated.
 		device[0]->sample_rate = sampleRate;
@@ -158,18 +158,91 @@ public:
 	}
 
 	~CMS() {
-		cms_chan = 0;
+		cms_chan = nullptr;
 		delete device[0];
 		delete device[1];
 	}
 };
 
 
-static CMS* test;
+static CMS* test = NULL;
    
 void CMS_Init(Section* sec) {
-	test = new CMS(sec);
+    if (test == NULL)
+    	test = new CMS(sec);
 }
 void CMS_ShutDown(Section* sec) {
-	delete test;	       
+    (void)sec;//UNUSED
+    if (test) {
+        delete test;
+        test = NULL;
+    }
+}
+
+// save state support
+void POD_Save_Gameblaster( std::ostream& stream )
+{
+	const char pod_name[32] = "CMS";
+
+    if( stream.fail() ) return;
+    if( !test ) return;
+    if( !cms_chan ) return;
+
+    WRITE_POD( &pod_name, pod_name );
+
+    //*******************************************
+    //*******************************************
+    //*******************************************
+
+    // - pure data
+    WRITE_POD( &lastWriteTicks, lastWriteTicks );
+    WRITE_POD( &cmsBase, cmsBase );
+    WRITE_POD( &cms_detect_register, cms_detect_register );
+
+    //************************************************
+    //************************************************
+    //************************************************
+
+    for (int i=0; i<2; i++) {
+        device[i]->SaveState(stream);
+    }
+
+    cms_chan->SaveState(stream);
+}
+
+
+void POD_Load_Gameblaster( std::istream& stream )
+{
+	char pod_name[32] = {0};
+
+	if( stream.fail() ) return;
+	if( !test ) return;
+	if( !cms_chan ) return;
+
+
+	// error checking
+	READ_POD( &pod_name, pod_name );
+	if( strcmp( pod_name, "CMS" ) ) {
+		stream.clear( std::istream::failbit | std::istream::badbit );
+		return;
+	}
+
+	//*******************************************
+	//*******************************************
+	//*******************************************
+
+    // - pure data
+    READ_POD( &lastWriteTicks, lastWriteTicks );
+    READ_POD( &cmsBase, cmsBase );
+    READ_POD( &cms_detect_register, cms_detect_register );
+
+	//************************************************
+	//************************************************
+	//************************************************
+
+    for (int i=0; i<2; i++) {
+        device[i]->LoadState(stream);
+   }
+
+	cms_chan->LoadState(stream);
 }
