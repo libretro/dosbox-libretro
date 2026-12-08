@@ -6,6 +6,8 @@
 #include <string>
 #include <cstring>
 #include <fstream>
+#include <map>
+#include <sstream>
 #include "SDL.h"
 #include "menu.h"
 #include "shell.h"
@@ -784,6 +786,101 @@ done:
 
 	if (!dos_kernel_disabled) flagged_restore((char *)save.c_str());
 	if (!load_err) LOG_MSG("[%s]: Loaded. (Slot %d)", getTime().c_str(), (int)slot+1);
+}
+
+static const char buffer_magic[8] = {'D','B','X','S','T','A','T','E'};
+
+static void put_string(std::string& out, const std::string& value) {
+	const uint32_t n = (uint32_t)value.size();
+	out.append(reinterpret_cast<const char*>(&n), sizeof(n));
+	out.append(value);
+}
+
+static bool get_string(const char*& p, const char* end, std::string& value) {
+	uint32_t n;
+	if ((size_t)(end - p) < sizeof(n)) return false;
+	memcpy(&n, p, sizeof(n)); p += sizeof(n);
+	if ((size_t)(end - p) < n) return false;
+	value.assign(p, n); p += n;
+	return true;
+}
+
+bool SaveState::saveToBuffer(std::string& out) {
+	out.assign(buffer_magic, sizeof(buffer_magic));
+	put_string(out, std::string("DOSBox-X ") + VERSION + " " + UPDATED_STR);
+	put_string(out, std::to_string(MEM_TotalPages()));
+	put_string(out, getType());
+	put_string(out, RunningProgram);
+	for (CompEntry::iterator i = components.begin(); i != components.end(); ++i) {
+		std::ostringstream ss(std::ios::binary);
+		i->second.comp.getBytes(ss);
+		if (!ss) return false;
+		put_string(out, i->first);
+		put_string(out, ss.str());
+	}
+	put_string(out, std::string());
+	return true;
+}
+
+bool SaveState::loadFromBuffer(const char* data, size_t size, std::string& error) const {
+	const char* p = data;
+	const char* end = data + size;
+	if (size < sizeof(buffer_magic) || memcmp(data, buffer_magic, sizeof(buffer_magic))) {
+		error = "not a DOSBox-X state";
+		return false;
+	}
+	p += sizeof(buffer_magic);
+	std::string version, pages, type, program;
+	if (!get_string(p, end, version) || !get_string(p, end, pages) ||
+	    !get_string(p, end, type) || !get_string(p, end, program)) {
+		error = "the state is cut short";
+		return false;
+	}
+	if (version != std::string("DOSBox-X ") + VERSION + " " + UPDATED_STR) {
+		error = "the state is from another version (" + version + ")";
+		return false;
+	}
+	if (pages != std::to_string(MEM_TotalPages())) {
+		error = "the state was saved with another memory size";
+		return false;
+	}
+	if (program != RunningProgram) {
+		/* The emulation's own stack (the shell, the program it started)
+		 * is not in the state */
+		error = "the state was saved while " + program + " was running";
+		return false;
+	}
+	if (type != getType()) {
+		error = "the state was saved on another machine type (" + type + ")";
+		return false;
+	}
+	std::map<std::string, std::string> parts;
+	for (;;) {
+		std::string name, bytes;
+		if (!get_string(p, end, name)) { error = "the state is cut short"; return false; }
+		if (name.empty()) break;
+		if (!get_string(p, end, bytes)) { error = "the state is cut short"; return false; }
+		parts[name].swap(bytes);
+	}
+	for (CompEntry::const_iterator i = components.begin(); i != components.end(); ++i) {
+		if (parts.find(i->first) == parts.end()) {
+			error = "the state has no " + i->first;
+			return false;
+		}
+	}
+	for (CompEntry::const_iterator i = components.begin(); i != components.end(); ++i) {
+		std::istringstream ss(parts[i->first], std::ios::binary);
+		i->second.comp.setBytes(ss);
+	}
+	return true;
+}
+
+/* For the libretro core, which has no dosbox.h */
+bool LIBRETRO_SaveState(std::string& out) {
+	return SaveState::instance().saveToBuffer(out);
+}
+bool LIBRETRO_LoadState(const char* data, size_t size, std::string& error) {
+	return SaveState::instance().loadFromBuffer(data, size, error);
 }
 
 bool SaveState::isEmpty(size_t slot) const {

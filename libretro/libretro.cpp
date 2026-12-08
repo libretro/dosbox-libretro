@@ -49,6 +49,8 @@ static retro_log_printf_t log_cb;
 static cothread_t main_thread;
 static cothread_t emu_thread;
 static bool emu_done;
+/* Frames the machine has run (a state needs it started) */
+static unsigned long frames_run;
 
 static std::string content_path;
 static std::string system_dir;
@@ -925,6 +927,7 @@ RETRO_API void retro_unload_game(void)
         memset(&ev, 0, sizeof(ev));
         ev.type = SDL_QUIT;
         SDL_PushEvent(&ev);
+        main_thread = co_active();
         for (int i = 0; i < 600 && !emu_done; i++)
             co_switch(emu_thread);
         if (!emu_done)
@@ -944,8 +947,13 @@ RETRO_API void retro_run(void)
     poll_mouse();
     poll_pad();
 
-    if (!emu_done)
+    /* The emulation thread comes back to the thread that runs this frame:
+     * a frontend may load the game on one thread and run it on another */
+    main_thread = co_active();
+    if (!emu_done) {
         co_switch(emu_thread);
+        frames_run++;
+    }
     if (emu_done) {
         environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
         return;
@@ -980,9 +988,76 @@ RETRO_API void retro_run(void)
     audio_batch_cb(audio, n);
 }
 
-RETRO_API size_t retro_serialize_size(void) { return 0; }
-RETRO_API bool retro_serialize(void *, size_t) { return false; }
-RETRO_API bool retro_unserialize(const void *, size_t) { return false; }
+bool LIBRETRO_SaveState(std::string& out);
+bool LIBRETRO_LoadState(const char* data, size_t size, std::string& error);
+
+static void show_message(const std::string& text)
+{
+    log_printf(RETRO_LOG_ERROR, "[dosbox-x] %s\n", text.c_str());
+    struct retro_message_ext msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg = text.c_str();
+    msg.duration = 4000;
+    msg.priority = 1;
+    msg.level = RETRO_LOG_ERROR;
+    msg.target = RETRO_MESSAGE_TARGET_OSD;
+    msg.type = RETRO_MESSAGE_TYPE_NOTIFICATION;
+    environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &msg);
+}
+
+/* Save states: the machine is between frames, its thread waiting. The
+ * frontend sizes its buffers by the size given, and a state's size varies a
+ * little, so the largest so far with room to spare */
+static size_t state_size_max;
+static const size_t state_size_slack = 256 * 1024;
+
+static bool machine_saveable(void)
+{
+    return emu_thread && !emu_done && frames_run > 0;
+}
+
+RETRO_API size_t retro_serialize_size(void)
+{
+    if (!machine_saveable())
+        return 0;
+    std::string state;
+    if (!LIBRETRO_SaveState(state))
+        return 0;
+    if (state.size() + state_size_slack > state_size_max)
+        state_size_max = state.size() + state_size_slack;
+    return state_size_max;
+}
+
+RETRO_API bool retro_serialize(void *data, size_t size)
+{
+    if (!machine_saveable() || !data)
+        return false;
+    static std::string state;
+    if (!LIBRETRO_SaveState(state)) {
+        show_message("Cannot save the state");
+        return false;
+    }
+    if (state.size() > size) {
+        log_printf(RETRO_LOG_ERROR, "[dosbox-x] state of %u bytes, the frontend gave %u\n",
+                   (unsigned)state.size(), (unsigned)size);
+        return false;
+    }
+    memcpy(data, state.data(), state.size());
+    memset((char *)data + state.size(), 0, size - state.size());
+    return true;
+}
+
+RETRO_API bool retro_unserialize(const void *data, size_t size)
+{
+    if (!machine_saveable() || !data)
+        return false;
+    std::string error;
+    if (!LIBRETRO_LoadState((const char *)data, size, error)) {
+        show_message("Cannot load the state: " + error);
+        return false;
+    }
+    return true;
+}
 RETRO_API void retro_cheat_reset(void) { }
 RETRO_API void retro_cheat_set(unsigned, bool, const char *) { }
 RETRO_API void *retro_get_memory_data(unsigned) { return nullptr; }

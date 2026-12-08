@@ -370,6 +370,11 @@ public:
     void removeState(size_t slot) const;
     std::string getName(size_t slot, bool nl=false) const;
 
+    /* The state in memory (for the libretro core): the components without
+     * the slot file's ZIP, its remark or its flagged files */
+    bool saveToBuffer(std::string& out);
+    bool loadFromBuffer(const char* data, size_t size, std::string& error) const;
+
     //initialization: register relevant components on program startup
     struct Component
     {
