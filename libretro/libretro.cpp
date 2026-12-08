@@ -19,6 +19,8 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "libretro.h"
 #include "libco.h"
@@ -326,6 +328,39 @@ static void zip_program(const std::string &path, std::string &folder, std::strin
     }
 }
 
+static bool regular_file(const std::string &path)
+{
+    struct stat st;
+    return !path.empty() && lrvfs_stat_any(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+/* The content's own configuration: GAME.conf beside GAME.EXE (GAME.ZIP...),
+ * else dosbox.conf in its folder; empty with none */
+static std::string game_conf(const std::string &content)
+{
+    const size_t slash = content.find_last_of("/\\");
+    const size_t dot = content.find_last_of('.');
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) {
+        const std::string beside = content.substr(0, dot) + ".conf";
+        if (regular_file(beside))
+            return beside;
+    }
+    const std::string folder = slash == std::string::npos ? std::string() : content.substr(0, slash + 1);
+    for (const char *name : { "dosbox.conf", "dosbox-x.conf" })
+        if (regular_file(folder + name))
+            return folder + name;
+    return std::string();
+}
+
+/* The folder of a local file (not one of the frontend's VFS), to run in */
+static std::string local_folder(const std::string &path)
+{
+    if (lrvfs_is(path.c_str()))
+        return std::string();
+    const size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
+}
+
 static void emu_entry(void)
 {
     std::vector<std::string> args;
@@ -346,10 +381,22 @@ static void emu_entry(void)
     args.push_back("dosbox quit warning=false");
     const std::string ext = content_path.size() > 4 ? lower(content_path.substr(content_path.size() - 4)) : "";
     const bool is_conf = content_path.size() > 5 && lower(content_path.substr(content_path.size() - 5)) == ".conf";
-    /* a configuration as content sets the machine itself (the core's
-     * options would override it: -set wins over -conf; an installed
-     * Windows sees other hardware) */
-    if (!is_conf)
+    /* Configurations: system/dosbox-x.conf for every game, then the game's
+     * own (GAME.conf, dosbox.conf beside the content). A configuration as
+     * content, or a game's own, sets the machine itself: the core's options
+     * would override it (-set wins over -conf; an installed Windows sees
+     * other hardware) */
+    if (!system_dir.empty() && regular_file(system_dir + "/dosbox-x.conf")) {
+        args.push_back("-conf");
+        args.push_back(system_dir + "/dosbox-x.conf");
+    }
+    const std::string own_conf = is_conf ? std::string() : game_conf(content_path);
+    if (!own_conf.empty()) {
+        log_printf(RETRO_LOG_INFO, "[dosbox-x] the game's configuration: %s\n", own_conf.c_str());
+        args.push_back("-conf");
+        args.push_back(own_conf);
+    }
+    if (!is_conf && own_conf.empty())
         core_option_args(args);
     if (ext == ".zip" || ext == ".7z") {
         /* mounted as C: (physfs), the game's program run if it is clear
@@ -392,7 +439,19 @@ static void emu_entry(void)
         argv.push_back(&a[0]);
     argv.push_back(nullptr);
 
+    /* A configuration's relative paths (MOUNT C GAME, IMGMOUNT D CD/GAME.CUE)
+     * are from its folder, as when DOSBox runs from there */
+    char cwd[4096];
+    const bool had_cwd = getcwd(cwd, sizeof(cwd)) != nullptr;
+    const std::string run_in = is_conf ? local_folder(content_path)
+                                       : (own_conf.empty() ? std::string() : local_folder(own_conf));
+    if (!run_in.empty() && chdir(run_in.c_str()) != 0)
+        log_printf(RETRO_LOG_WARN, "[dosbox-x] cannot run in %s\n", run_in.c_str());
+
     dosbox_main((int)args.size(), argv.data());
+
+    if (!run_in.empty() && had_cwd && chdir(cwd) != 0)
+        log_printf(RETRO_LOG_WARN, "[dosbox-x] cannot go back to %s\n", cwd);
 
     emu_done = true;
     log_printf(RETRO_LOG_INFO, "[dosbox-x] emulation ended\n");
