@@ -24,7 +24,9 @@ A `.conf` can use everything DOSBox-X supports, among it:
 - `MOUNT C "game.zip/Folder"` mounts a folder inside a ZIP as the root of C: (a ZIP mounted directly shows its folder as `C:\Folder`). Writes go to the archive's write folder, the ZIP itself is never changed. A folder inside the ZIP works for `MOUNT -t cdrom` too. This is an addition of the core, not in upstream DOSBox-X.
 - `MOUNT -t overlay` puts a writable folder over a read-only one.
 
-Collections such as eXoWin3x and eXoWin9x ship one configuration per game; with their relative paths (`.\eXoWin9x\...`, `.\emulators\...`) made absolute they run as they are.
+Relative paths in a `.conf` (`MOUNT C GAME`, `IMGMOUNT D CD\GAME.CUE`) are from the configuration's folder, as when DOSBox runs from there. Collections such as eXoWin3x and eXoWin9x ship one configuration per game with such paths.
+
+A game started as a program, an archive or an image can have its own configuration beside it: `GAME.conf` next to `GAME.EXE` (or `GAME.ZIP`), else `dosbox.conf` or `dosbox-x.conf` in its folder. Its settings apply instead of the core options, its `[autoexec]` runs before the game is started (relative paths from its folder), so a configuration without an `[autoexec]` and a `.bat` that starts the game work together. `dosbox-x.conf` in the frontend's system folder applies to every game, before a game's own.
 
 ## Controls
 
@@ -57,7 +59,11 @@ Keyboard and mouse work as on a PC. With a gamepad:
 | Gravis Ultrasound | off (default), on |
 | Gamepad as joystick | on (default), off |
 
-All but the last take effect when content is started again. They are not used for `.conf` content, whose own settings apply.
+All but the last take effect when content is started again. They are not used for `.conf` content or a game with its own configuration, whose settings apply.
+
+## Save states
+
+Save states, and so run-ahead and rewind, hold the whole machine (DOSBox-X's own save state parts, in memory). A state loads into the same version of the core, with the same memory size and machine, while the same program runs as when it was saved; otherwise the frontend shows why it is not loaded. A state is about as large as the emulated memory plus the CPU core's cache (around 40 MB with 16 MB of memory).
 
 The core starts with DOSBox-X's default settings, not with a `dosbox-x.conf` of the user's, and never writes one. Closing the content quits without asking.
 
