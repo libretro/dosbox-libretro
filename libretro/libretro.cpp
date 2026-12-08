@@ -16,6 +16,7 @@
 #include <cctype>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -57,6 +58,11 @@ static unsigned long frames_run;
 static std::string content_path;
 static std::string system_dir;
 static std::string save_dir;
+
+const char *LIBRETRO_SystemDir(void)
+{
+    return system_dir.c_str();
+}
 
 #define CORE_FPS 60.0
 #define CORE_RATE 48000
@@ -178,9 +184,16 @@ static const CoreOption core_options[] = {
       "Machine (restart); svga_s3|vgaonly|svga_et4000|svga_paradise|ega|cga|tandy|pcjr|hercules|pc98" },
     { "dosbox_x_memsize", "dosbox memsize", "Memory in MB (restart); 16|1|2|4|8|32|64|128|256|512" },
     { "dosbox_x_core", "cpu core", "CPU core (restart); auto|dynamic|normal|simple" },
+    { "dosbox_x_cputype", "cpu cputype",
+      "CPU type (restart); auto|386|486|pentium|pentium_mmx|ppro_slow|pentium_ii|286|8086" },
     { "dosbox_x_cycles", "cpu cycles", "CPU cycles (restart); max|auto|3000|8000|20000|50000|100000|200000" },
     { "dosbox_x_sbtype", "sblaster sbtype", "Sound Blaster (restart); sb16|sbpro2|sb2|sb1|gb|ess1688|none" },
     { "dosbox_x_gus", "gus gus", "Gravis Ultrasound (restart); false|true" },
+    { "dosbox_x_xms", "dos xms", "XMS memory (restart); true|false" },
+    { "dosbox_x_ems", "dos ems", "EMS memory (restart); true|false" },
+    { "dosbox_x_umb", "dos umb", "Upper memory blocks (restart); true|false" },
+    { "dosbox_x_keyboardlayout", "dos keyboardlayout",
+      "DOS keyboard layout (restart); us|uk|fr|gr|it|sp|be|sf|sg|nl|dk|no|sv|su|po|br|pl|cz|hu|ru|auto" },
 };
 
 /* The core's own options (not DOSBox-X settings) */
@@ -328,6 +341,108 @@ static void zip_program(const std::string &path, std::string &folder, std::strin
     }
 }
 
+/* ---- disk control: the content's CDs (D:) or floppies (A:) ---- */
+
+int LIBRETRO_DiskCount(int drive);
+int LIBRETRO_DiskIndex(int drive);
+void LIBRETRO_DiskSet(int drive, unsigned int index);
+
+static int disk_drive = -1; /* 3 = D:, 0 = A: */
+static std::vector<std::string> disk_paths;
+static bool disk_ejected;
+
+static unsigned disk_count(void)
+{
+    const int mounted = disk_drive < 0 ? 0 : LIBRETRO_DiskCount(disk_drive);
+    return mounted > 0 ? (unsigned)mounted : (unsigned)disk_paths.size();
+}
+
+static bool RETRO_CALLCONV disk_set_eject_state(bool ejected)
+{
+    disk_ejected = ejected;
+    return true;
+}
+static bool RETRO_CALLCONV disk_get_eject_state(void) { return disk_ejected; }
+static unsigned RETRO_CALLCONV disk_get_image_index(void)
+{
+    return disk_drive >= 0 && LIBRETRO_DiskCount(disk_drive) > 0 ? (unsigned)LIBRETRO_DiskIndex(disk_drive) : 0;
+}
+static bool RETRO_CALLCONV disk_set_image_index(unsigned index)
+{
+    if (index >= disk_count())
+        return index == disk_count(); /* no disk: left as it is */
+    /* before the machine has mounted them, nothing to change */
+    if (disk_drive >= 0 && LIBRETRO_DiskCount(disk_drive) > 1)
+        LIBRETRO_DiskSet(disk_drive, index);
+    return true;
+}
+static unsigned RETRO_CALLCONV disk_get_num_images(void) { return disk_count(); }
+static bool RETRO_CALLCONV disk_replace_image_index(unsigned, const struct retro_game_info *) { return false; }
+static bool RETRO_CALLCONV disk_add_image_index(void) { return false; }
+static bool RETRO_CALLCONV disk_set_initial_image(unsigned, const char *) { return false; }
+static bool RETRO_CALLCONV disk_get_image_path(unsigned index, char *path, size_t len)
+{
+    if (index >= disk_paths.size() || !path || !len)
+        return false;
+    snprintf(path, len, "%s", disk_paths[index].c_str());
+    return true;
+}
+static bool RETRO_CALLCONV disk_get_image_label(unsigned index, char *label, size_t len)
+{
+    if (index >= disk_paths.size() || !label || !len)
+        return false;
+    const std::string &p = disk_paths[index];
+    const size_t slash = p.find_last_of("/\\");
+    snprintf(label, len, "%s", slash == std::string::npos ? p.c_str() : p.c_str() + slash + 1);
+    return true;
+}
+
+static void set_disk_control(void)
+{
+    static retro_disk_control_ext_callback cb = {
+        disk_set_eject_state, disk_get_eject_state, disk_get_image_index, disk_set_image_index,
+        disk_get_num_images, disk_replace_image_index, disk_add_image_index, disk_set_initial_image,
+        disk_get_image_path, disk_get_image_label,
+    };
+    environ_cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE, &cb);
+}
+
+/* The images an .m3u lists, relative to its folder */
+static std::vector<std::string> m3u_images(const std::string &m3u)
+{
+    std::vector<std::string> out;
+    FILE *f = lrvfs_fopen_any(m3u.c_str(), "rb");
+    if (!f)
+        return out;
+    const size_t slash = m3u.find_last_of("/\\");
+    const std::string folder = slash == std::string::npos ? std::string() : m3u.substr(0, slash + 1);
+    char line[4096];
+    while (fgets(line, sizeof(line), f)) {
+        std::string l(line);
+        while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ' || l.back() == '\t'))
+            l.pop_back();
+        size_t start = 0;
+        while (start < l.size() && (l[start] == ' ' || l[start] == '\t'))
+            start++;
+        l = l.substr(start);
+        if (l.size() >= 3 && (unsigned char)l[0] == 0xEF && (unsigned char)l[1] == 0xBB && (unsigned char)l[2] == 0xBF)
+            l = l.substr(3);
+        if (l.empty() || l[0] == '#')
+            continue;
+        const bool absolute = l[0] == '/' || l[0] == '\\' || (l.size() > 1 && l[1] == ':') || lrvfs_is(l.c_str());
+        out.push_back(absolute ? l : folder + l);
+    }
+    fclose(f);
+    return out;
+}
+
+static bool is_cd_image(const std::string &path)
+{
+    const size_t dot = path.find_last_of('.');
+    const std::string ext = dot == std::string::npos ? std::string() : lower(path.substr(dot));
+    return ext == ".cue" || ext == ".iso" || ext == ".chd" || ext == ".bin" || ext == ".mds" || ext == ".ccd";
+}
+
 static bool regular_file(const std::string &path)
 {
     struct stat st;
@@ -425,6 +540,21 @@ static void emu_entry(void)
         args.push_back("IMGMOUNT D \"" + content_path + "\" -t iso");
         args.push_back("-c");
         args.push_back("D:");
+        disk_drive = 3;
+        disk_paths.assign(1, content_path);
+    } else if (ext == ".m3u" && !disk_paths.empty()) {
+        /* the discs of a game, swapped from the frontend's disk control:
+         * CDs in D:, floppies in A: */
+        const bool cd = is_cd_image(disk_paths[0]);
+        std::string mount = cd ? "IMGMOUNT D" : "IMGMOUNT A";
+        for (const auto &p : disk_paths)
+            mount += " \"" + p + "\"";
+        mount += cd ? " -t iso" : " -t floppy";
+        args.push_back("-c");
+        args.push_back(mount);
+        args.push_back("-c");
+        args.push_back(cd ? "D:" : "A:");
+        disk_drive = cd ? 3 : 0;
     } else if (is_conf) {
         /* a configuration whose [autoexec] mounts and starts everything
          * (eXoWin9x's Play.conf: IMGMOUNT of the disks, BOOT -l c) */
@@ -488,33 +618,90 @@ static void RETRO_CALLCONV keyboard_event(bool down, unsigned keycode, uint32_t 
 
 static bool mouse_buttons[3];
 
+static void mouse_motion(int dx, int dy)
+{
+    SDL_Event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SDL_MOUSEMOTION;
+    ev.motion.xrel = (Sint16)dx;
+    ev.motion.yrel = (Sint16)dy;
+    SDL_PushEvent(&ev);
+}
+
+static void mouse_button(Uint8 button, bool down)
+{
+    SDL_Event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+    ev.button.button = button;
+    ev.button.state = down ? SDL_PRESSED : SDL_RELEASED;
+    SDL_PushEvent(&ev);
+}
+
+/* A touchscreen as a touchpad: a finger dragged moves the mouse as far as
+ * it moves on the picture, a short tap clicks the left button. Not while a
+ * mouse moves or holds a button (a frontend's pointer follows its mouse) */
+static void poll_touch(bool mouse_used)
+{
+    static bool touching, moved, click_up;
+    static int last_x, last_y, frames, rest_x, rest_y;
+    if (click_up) {
+        mouse_button(SDL_BUTTON_LEFT, false);
+        click_up = false;
+    }
+    const bool down = !mouse_used && input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) != 0;
+    if (!down) {
+        if (touching && !moved && frames < 15) {
+            mouse_button(SDL_BUTTON_LEFT, true);
+            click_up = true;
+        }
+        touching = false;
+        return;
+    }
+    const int x = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X);
+    const int y = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
+    if (!touching) {
+        touching = true;
+        moved = false;
+        frames = 0;
+        rest_x = rest_y = 0;
+    } else {
+        /* -0x7FFF..0x7FFF across the picture, in its pixels */
+        const int fx = (x - last_x) * (int)frame_w + rest_x;
+        const int fy = (y - last_y) * (int)frame_h + rest_y;
+        const int dx = fx / 65534, dy = fy / 65534;
+        rest_x = fx % 65534;
+        rest_y = fy % 65534;
+        if (dx || dy) {
+            mouse_motion(dx, dy);
+            if (abs(dx) + abs(dy) > 1)
+                moved = true;
+        }
+        frames++;
+    }
+    last_x = x;
+    last_y = y;
+}
+
 static void poll_mouse(void)
 {
     const int dx = input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X);
     const int dy = input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y);
-    if (dx || dy) {
-        SDL_Event ev;
-        memset(&ev, 0, sizeof(ev));
-        ev.type = SDL_MOUSEMOTION;
-        ev.motion.xrel = (Sint16)dx;
-        ev.motion.yrel = (Sint16)dy;
-        SDL_PushEvent(&ev);
-    }
+    if (dx || dy)
+        mouse_motion(dx, dy);
+    bool any_button = false;
     static const unsigned ids[3] = { RETRO_DEVICE_ID_MOUSE_LEFT, RETRO_DEVICE_ID_MOUSE_MIDDLE,
                                      RETRO_DEVICE_ID_MOUSE_RIGHT };
     static const Uint8 sdl_buttons[3] = { SDL_BUTTON_LEFT, SDL_BUTTON_MIDDLE, SDL_BUTTON_RIGHT };
     for (int i = 0; i < 3; i++) {
         const bool down = input_state_cb(0, RETRO_DEVICE_MOUSE, 0, ids[i]) != 0;
+        any_button = any_button || down;
         if (down != mouse_buttons[i]) {
             mouse_buttons[i] = down;
-            SDL_Event ev;
-            memset(&ev, 0, sizeof(ev));
-            ev.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
-            ev.button.button = sdl_buttons[i];
-            ev.button.state = down ? SDL_PRESSED : SDL_RELEASED;
-            SDL_PushEvent(&ev);
+            mouse_button(sdl_buttons[i], down);
         }
     }
+    poll_touch(dx || dy || any_button);
 }
 
 
@@ -913,7 +1100,7 @@ RETRO_API void retro_get_system_info(struct retro_system_info *info)
     memset(info, 0, sizeof(*info));
     info->library_name = "DOSBox-X";
     info->library_version = "2026.12.01";
-    info->valid_extensions = "exe|com|bat|conf|img|ima|vhd|iso|cue|chd|zip|7z";
+    info->valid_extensions = "exe|com|bat|conf|img|ima|vhd|iso|cue|chd|m3u|zip|7z";
     info->need_fullpath = true;
     info->block_extract = true;
 }
@@ -956,6 +1143,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
 {
     static retro_keyboard_callback kb = { keyboard_event };
     environ_cb(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK, &kb);
+    set_disk_control();
     set_input_descriptors();
     joystick_on = option_on("dosbox_x_joystick", true);
     enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
@@ -963,6 +1151,16 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
         return false;
 
     content_path = (game && game->path) ? game->path : "";
+    disk_drive = -1;
+    disk_paths.clear();
+    disk_ejected = false;
+    if (content_path.size() > 4 && lower(content_path.substr(content_path.size() - 4)) == ".m3u") {
+        disk_paths = m3u_images(content_path);
+        if (disk_paths.empty()) {
+            log_printf(RETRO_LOG_ERROR, "[dosbox-x] %s lists no images\n", content_path.c_str());
+            return false;
+        }
+    }
 
     main_thread = co_active();
     emu_thread = co_create(8 * 1024 * 1024, emu_entry);
@@ -1119,5 +1317,15 @@ RETRO_API bool retro_unserialize(const void *data, size_t size)
 }
 RETRO_API void retro_cheat_reset(void) { }
 RETRO_API void retro_cheat_set(unsigned, bool, const char *) { }
-RETRO_API void *retro_get_memory_data(unsigned) { return nullptr; }
-RETRO_API size_t retro_get_memory_size(unsigned) { return 0; }
+uint8_t *LIBRETRO_MemoryBase(void);
+size_t LIBRETRO_MemorySize(void);
+
+/* The machine's memory as system RAM, all of it (conventional memory first) */
+RETRO_API void *retro_get_memory_data(unsigned id)
+{
+    return id == RETRO_MEMORY_SYSTEM_RAM ? LIBRETRO_MemoryBase() : nullptr;
+}
+RETRO_API size_t retro_get_memory_size(unsigned id)
+{
+    return id == RETRO_MEMORY_SYSTEM_RAM ? LIBRETRO_MemorySize() : 0;
+}

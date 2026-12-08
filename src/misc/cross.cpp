@@ -195,9 +195,22 @@ std::string Cross::GetPlatformResDir() {
 }
 
 
+#ifdef __LIBRETRO__
+/* The frontend's system folder (CONFIG -wcd writes dosbox-x.conf there, the
+ * file the core reads for every game) */
+const char *LIBRETRO_SystemDir(void);
+#endif
+
 std::string Cross::GetPlatformConfigDir()
 {
     std::string dir;
+
+#ifdef __LIBRETRO__
+    dir = LIBRETRO_SystemDir();
+    if (!dir.empty())
+        dir += CROSS_FILESPLIT;
+    return dir;
+#endif
 
 #if defined(WIN32) && !defined(HX_DOS)
     dir = W32_ConfDir(false);
@@ -234,6 +247,10 @@ std::string Cross::GetPlatformConfigDir()
 std::string Cross::GetPlatformConfigName()
 {
     std::string name;
+
+#ifdef __LIBRETRO__
+    return "dosbox-x.conf";
+#endif
 
 #ifdef WIN32
 #define DEFAULT_CONFIG_FILE "dosbox-x-" VERSION ".conf"

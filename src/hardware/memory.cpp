@@ -982,6 +982,12 @@ void MEM_StrCopy(LinearPt pt,char * data,Bitu size) {
     *data=0;
 }
 
+#ifdef __LIBRETRO__
+/* The machine's memory for the frontend (cheats, achievements) */
+uint8_t *LIBRETRO_MemoryBase(void) { return MemBase; }
+size_t LIBRETRO_MemorySize(void) { return MemBase ? (size_t)MEM_TotalPages() * 4096 : 0; }
+#endif
+
 Bitu MEM_TotalPages(void) {
     return memory.reported_pages;
 }

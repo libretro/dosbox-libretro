@@ -52,6 +52,7 @@ public:
 	static void InitializeDrive(int drive);
 	static int UnmountDrive(int drive);
 	static int GetDisksSize(int drive);
+	static unsigned int GetCurrentDisk(int drive) { return driveInfos[drive].currentDisk; }
 	static char * GetDrivePosition(int drive);
 //	static void CycleDrive(bool pressed);
 //	static void CycleDisk(bool pressed);

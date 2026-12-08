@@ -546,6 +546,13 @@ int DriveManager::UnmountDrive(int drive) {
 	return result;
 }
 
+#ifdef __LIBRETRO__
+/* The frontend's disk control: the images of one drive, as IMGMOUNT got them */
+int LIBRETRO_DiskCount(int drive) { return DriveManager::GetDisksSize(drive); }
+int LIBRETRO_DiskIndex(int drive) { return (int)DriveManager::GetCurrentDisk(drive); }
+void LIBRETRO_DiskSet(int drive, unsigned int index) { DriveManager::CycleDisks(drive, true, false, index + 1); }
+#endif
+
 int DriveManager::GetDisksSize(int drive) {
     return (int)driveInfos[drive].disks.size();
 }
