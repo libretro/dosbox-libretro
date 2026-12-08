@@ -1502,7 +1502,10 @@ void DOSBOX_SetupConfigSections(void) {
     const char* cputype_values[] = {"auto", "8086", "8086_prefetch", "80186", "80186_prefetch", "286", "286_prefetch", "386", "386_prefetch", "486old", "486old_prefetch", "486", "486_prefetch", "pentium", "pentium_mmx", "ppro_slow", "pentium_ii", "pentium_iii", "pentium_4", "experimental", nullptr };
     const char* rates[] = {  "49716", "48000", "44100", "32000","22050", "16000", "11025", "8000", nullptr };
     const char* pcrates[] = {  "65536", "49716", "48000", "44100", "32000","22050", "16000", "11025", "8000", nullptr };
-#if C_FLUIDSYNTH || defined(WIN32) && !defined(HX_DOS)
+#if defined(__LIBRETRO__)
+    /* The libretro core's devices; the others fall back to the default */
+    const char* devices[] = { "default", "soundfont", "mt32", "retroarch", "none", "win32", "alsa", "oss", "coreaudio", "coremidi", "synth", "fluidsynth", "timidity", nullptr };
+#elif C_FLUIDSYNTH || defined(WIN32) && !defined(HX_DOS)
     const char* devices[] = { "default", "win32", "alsa", "oss", "coreaudio", "coremidi", "mt32", "synth", "fluidsynth", "timidity", "none", nullptr };
 #else
     const char* devices[] = { "default", "win32", "alsa", "oss", "coreaudio", "coremidi", "mt32", "timidity", "none", nullptr }; // FIXME: add some way to offer the actually available choices.
