@@ -10,6 +10,7 @@ The emulator is the upstream DOSBox-X source; the libretro layer is in `libretro
 |---------|--------------------|
 | `.zip`, `.7z` | Mounted as drive C: without unpacking. If everything in the archive is in one folder, the prompt starts there, and if one program in that folder is clearly the game (the only `.exe`, `.com` or `.bat` that is not a setup program, or the one named like the folder or the archive), it is started. |
 | `.iso`, `.cue`, `.chd` | Mounted as CD-ROM drive D:, the prompt on D:. |
+| `.m3u` | A list of a game's discs (CD images) or floppies, one per line, relative to the list: mounted together as D: (CDs) or A: (floppies), swapped from RetroArch's Disc Control menu. |
 | `.conf` | A DOSBox-X configuration: its settings and its `[autoexec]` decide everything (machine, mounts, the program or `BOOT`). The core options are not applied over it, as an installed Windows would see different hardware. |
 | `.exe`, `.com`, `.bat` | Its folder is mounted as C: and the program is started. |
 | `.img`, `.ima`, `.vhd` | A floppy or hard disk image, handed to DOSBox-X as it is. |
@@ -26,7 +27,7 @@ A `.conf` can use everything DOSBox-X supports, among it:
 
 Relative paths in a `.conf` (`MOUNT C GAME`, `IMGMOUNT D CD\GAME.CUE`) are from the configuration's folder, as when DOSBox runs from there. Collections such as eXoWin3x and eXoWin9x ship one configuration per game with such paths.
 
-A game started as a program, an archive or an image can have its own configuration beside it: `GAME.conf` next to `GAME.EXE` (or `GAME.ZIP`), else `dosbox.conf` or `dosbox-x.conf` in its folder. Its settings apply instead of the core options, its `[autoexec]` runs before the game is started (relative paths from its folder), so a configuration without an `[autoexec]` and a `.bat` that starts the game work together. `dosbox-x.conf` in the frontend's system folder applies to every game, before a game's own.
+A game started as a program, an archive or an image can have its own configuration beside it: `GAME.conf` next to `GAME.EXE` (or `GAME.ZIP`), else `dosbox.conf` or `dosbox-x.conf` in its folder. Its settings apply instead of the core options, its `[autoexec]` runs before the game is started (relative paths from its folder), so a configuration without an `[autoexec]` and a `.bat` that starts the game work together. `dosbox-x.conf` in the frontend's system folder applies to every game, before a game's own; `CONFIG -wcd` at the DOS prompt writes the current settings there.
 
 ## Controls
 
@@ -47,6 +48,8 @@ Keyboard and mouse work as on a PC. With a gamepad:
 | L2, R2 | Left and right mouse button |
 | L3 | On-screen keyboard (D-pad or left stick to move, A to press, B to close) |
 
+On a touchscreen, a finger dragged across the picture moves the mouse and a short tap clicks the left button.
+
 ## Core options
 
 | Option | Values |
@@ -57,9 +60,16 @@ Keyboard and mouse work as on a PC. With a gamepad:
 | CPU cycles | `max` (default), `auto`, fixed counts from 3000 to 200000 |
 | Sound Blaster | `sb16` (default), `sbpro2`, `sb2`, `sb1`, `gb`, `ess1688`, `none` |
 | Gravis Ultrasound | off (default), on |
+| XMS, EMS, upper memory blocks | on (default), off |
+| CPU type | `auto` (default), `386`, `486`, `pentium`, `pentium_mmx`, `ppro_slow`, `pentium_ii`, `286`, `8086` |
+| DOS keyboard layout | `us` (default) and the layouts DOS knows (`uk`, `fr`, `gr`, `it`, `sp`...), or `auto` |
 | Gamepad as joystick | on (default), off |
 
 All but the last take effect when content is started again. They are not used for `.conf` content or a game with its own configuration, whose settings apply.
+
+## Memory
+
+The emulated machine's memory is the frontend's system RAM (cheats, RetroAchievements), all of it from address 0.
 
 ## Save states
 
