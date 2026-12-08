@@ -14,6 +14,7 @@
  */
 
 #include <cctype>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -73,7 +74,11 @@ retro_midi_interface *LIBRETRO_MidiInterface(void)
     return have_midi_interface ? &midi_interface : nullptr;
 }
 
-#define CORE_FPS 60.0
+/* Frames a second: 60, or the emulated monitor's refresh rate (frame rate
+ * option) */
+static double core_fps = 60.0;
+static bool emulated_fps;
+double LIBRETRO_RefreshRate(void);
 #define CORE_RATE 48000
 
 static double frame_ms_frac;
@@ -105,7 +110,7 @@ void libretro_yield(void)
 
 unsigned libretro_frame_ms(void)
 {
-    frame_ms_frac += 1000.0 / CORE_FPS;
+    frame_ms_frac += 1000.0 / core_fps;
     unsigned ms = (unsigned)frame_ms_frac;
     frame_ms_frac -= ms;
     return ms;
@@ -210,6 +215,7 @@ static const CoreOption core_options[] = {
 /* The core's own options (not DOSBox-X settings) */
 static const retro_variable pad_options[] = {
     { "dosbox_x_joystick", "Gamepad as joystick (left stick, A and B); enabled|disabled" },
+    { "dosbox_x_framerate", "Frame rate (60, or the emulated monitor's, such as 70 Hz VGA, for VRR displays); 60|emulated" },
 };
 
 static bool option_on(const char *key, bool def)
@@ -218,6 +224,12 @@ static bool option_on(const char *key, bool def)
     if (!environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) || !var.value)
         return def;
     return strcmp(var.value, "enabled") == 0;
+}
+
+static bool frame_rate_option(void)
+{
+    retro_variable var = { "dosbox_x_framerate", nullptr };
+    return environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !strcmp(var.value, "emulated");
 }
 
 static void set_core_options(retro_environment_t cb)
@@ -1135,7 +1147,7 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info)
     info->geometry.max_width = 1920;
     info->geometry.max_height = 1200;
     info->geometry.aspect_ratio = 4.0f / 3.0f;
-    info->timing.fps = CORE_FPS;
+    info->timing.fps = core_fps;
     info->timing.sample_rate = CORE_RATE;
 }
 
@@ -1170,6 +1182,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
     set_disk_control();
     set_input_descriptors();
     joystick_on = option_on("dosbox_x_joystick", true);
+    emulated_fps = frame_rate_option();
     enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
     if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt))
         return false;
@@ -1240,6 +1253,34 @@ RETRO_API void retro_run(void)
         return;
     }
 
+    bool updated = false;
+    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) {
+        emulated_fps = frame_rate_option();
+        const bool was_on = joystick_on;
+        joystick_on = option_on("dosbox_x_joystick", true);
+        if (was_on && !joystick_on) {
+            /* the stick and buttons let go */
+            JOYSTICK_Move_X(0, 0.0f);
+            JOYSTICK_Move_Y(0, 0.0f);
+            JOYSTICK_Button(0, 0, false);
+            JOYSTICK_Button(0, 1, false);
+        }
+    }
+    double fps = 60.0;
+    if (emulated_fps) {
+        const double hz = LIBRETRO_RefreshRate();
+        if (hz >= 40.0 && hz <= 120.0)
+            fps = hz;
+        else
+            fps = core_fps;
+    }
+    if (fabs(fps - core_fps) > 0.01) {
+        core_fps = fps;
+        struct retro_system_av_info av;
+        retro_get_system_av_info(&av);
+        environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &av);
+    }
+
     static unsigned last_w, last_h;
     if (frame_w != last_w || frame_h != last_h) {
         last_w = frame_w;
@@ -1259,7 +1300,7 @@ RETRO_API void retro_run(void)
     }
 
     static double samples_frac;
-    samples_frac += CORE_RATE / CORE_FPS;
+    samples_frac += CORE_RATE / core_fps;
     unsigned n = (unsigned)samples_frac;
     samples_frac -= n;
     static int16_t audio[2 * 4096];

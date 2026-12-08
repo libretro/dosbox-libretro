@@ -65,8 +65,9 @@ On a touchscreen, a finger dragged across the picture moves the mouse and a shor
 | DOS keyboard layout | `us` (default) and the layouts DOS knows (`uk`, `fr`, `gr`, `it`, `sp`...), or `auto` |
 | MIDI | `default`, `soundfont`, `mt32`, `retroarch`, `none` (see MIDI) |
 | Gamepad as joystick | on (default), off |
+| Frame rate | `60` (default), `emulated`: the emulated monitor's refresh rate (70 Hz for most VGA games), for a VRR or 70 Hz display; on a 60 Hz display with vsync, a 70 Hz game then runs slower |
 
-All but the last take effect when content is started again. They are not used for `.conf` content or a game with its own configuration, whose settings apply.
+All but the last two take effect when content is started again. They are not used for `.conf` content or a game with its own configuration, whose settings apply.
 
 ## MIDI
 

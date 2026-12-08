@@ -2298,3 +2298,11 @@ private:
 	}
 } dummy;
 }
+
+#ifdef __LIBRETRO__
+/* The emulated monitor's refresh rate (Hz), 0 before the mode is set up */
+double LIBRETRO_RefreshRate(void)
+{
+	return vga.draw.delay.vtotal > 0.0 ? 1000.0 / vga.draw.delay.vtotal : 0.0;
+}
+#endif
