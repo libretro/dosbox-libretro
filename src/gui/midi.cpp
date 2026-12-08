@@ -103,6 +103,11 @@ static struct {
 #include "midi_synth.h"
 #endif
 
+#if defined(__LIBRETRO__)
+/* The frontend has the host's MIDI devices */
+#include "midi_retro.h"
+#else
+
 #if !defined(WIN32)
 # include "midi_timidity.h"
 #endif
@@ -127,6 +132,9 @@ static struct {
 #include "midi_alsa.h"
 
 #endif
+
+#endif
+
 
 
 //#define WIN32_MIDI_STATE_DEBUG

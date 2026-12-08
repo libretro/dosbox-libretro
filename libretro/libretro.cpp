@@ -64,6 +64,15 @@ const char *LIBRETRO_SystemDir(void)
     return system_dir.c_str();
 }
 
+/* The frontend's MIDI output (the "retroarch" MIDI device) */
+static retro_midi_interface midi_interface;
+static bool have_midi_interface;
+
+retro_midi_interface *LIBRETRO_MidiInterface(void)
+{
+    return have_midi_interface ? &midi_interface : nullptr;
+}
+
 #define CORE_FPS 60.0
 #define CORE_RATE 48000
 
@@ -194,6 +203,8 @@ static const CoreOption core_options[] = {
     { "dosbox_x_umb", "dos umb", "Upper memory blocks (restart); true|false" },
     { "dosbox_x_keyboardlayout", "dos keyboardlayout",
       "DOS keyboard layout (restart); us|uk|fr|gr|it|sp|be|sf|sg|nl|dk|no|sv|su|po|br|pl|cz|hu|ru|auto" },
+    { "dosbox_x_mididevice", "midi mididevice",
+      "MIDI (restart); default|soundfont|mt32|retroarch|none" },
 };
 
 /* The core's own options (not DOSBox-X settings) */
@@ -1007,8 +1018,19 @@ static void poll_pad(void)
         return;
     }
 
+    /* Without the joystick, the left stick is the arrow keys as the D-pad */
+    int16_t keys_now[16];
+    memcpy(keys_now, now, sizeof(keys_now));
+    if (!joystick_on) {
+        const int ax = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+        const int ay = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+        keys_now[RETRO_DEVICE_ID_JOYPAD_UP] |= ay < -16000;
+        keys_now[RETRO_DEVICE_ID_JOYPAD_DOWN] |= ay > 16000;
+        keys_now[RETRO_DEVICE_ID_JOYPAD_LEFT] |= ax < -16000;
+        keys_now[RETRO_DEVICE_ID_JOYPAD_RIGHT] |= ax > 16000;
+    }
     for (const auto &k : keys)
-        pad_key(k.code, now[k.id] != 0);
+        pad_key(k.code, keys_now[k.id] != 0);
 
     if (joystick_on) {
         JOYSTICK_Enable(0, true);
@@ -1141,6 +1163,8 @@ RETRO_API void retro_reset(void)
 
 RETRO_API bool retro_load_game(const struct retro_game_info *game)
 {
+    have_midi_interface = environ_cb(RETRO_ENVIRONMENT_GET_MIDI_INTERFACE, &midi_interface);
+
     static retro_keyboard_callback kb = { keyboard_event };
     environ_cb(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK, &kb);
     set_disk_control();
@@ -1243,6 +1267,9 @@ RETRO_API void retro_run(void)
         n = 4096;
     MIXER_LibretroPull(audio, n);
     audio_batch_cb(audio, n);
+
+    if (have_midi_interface && midi_interface.flush)
+        midi_interface.flush();
 }
 
 bool LIBRETRO_SaveState(std::string& out);

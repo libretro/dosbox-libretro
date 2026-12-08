@@ -108,5 +108,7 @@ typedef intptr_t Bits;
 
 /* libpng and zlib from vs/ (libretro/Makefile.common), for the BIOS logo and screenshots */
 #define C_LIBPNG 1
+/* MT-32 emulation (munt, src/libs/mt32) */
+#define C_MT32 1
 
 #endif /* DOSBOX_X_LIBRETRO_CONFIG_H */

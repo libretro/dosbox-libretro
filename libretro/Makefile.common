@@ -8,7 +8,7 @@ INCFLAGS += -I$(CORE_DIR)/libretro -I$(CORE_DIR)/include -I$(CORE_DIR)/src -I$(C
             -I$(CORE_DIR)/src/hardware/snd_pc98/generic -I$(CORE_DIR)/src/hardware/snd_pc98/sound/getsnd \
             -I$(CORE_DIR)/src/hardware/snd_pc98/x11 -I$(CORE_DIR)/src/hardware/snd_pc98/cbus \
             -I$(CORE_DIR)/vs/libpng -I$(CORE_DIR)/vs/zlib \
-            -I$(CORE_DIR)/libretro/libretro-common/include
+            -I$(CORE_DIR)/libretro/libretro-common/include -I$(CORE_DIR)/src/libs/mt32
 
 SOURCES_CXX := \
 	$(CORE_DIR)/src/dosbox.cpp \
@@ -294,6 +294,32 @@ SOURCES_CXX := \
 	$(CORE_DIR)/src/shell/shell_misc.cpp \
 	$(CORE_DIR)/libretro/libretro.cpp \
 	$(CORE_DIR)/libretro/libretro_vfs.cpp
+
+# MT-32 (munt)
+SOURCES_CXX += \
+	$(CORE_DIR)/src/libs/mt32/SampleRateConverter.cpp \
+	$(CORE_DIR)/src/libs/mt32/File.cpp \
+	$(CORE_DIR)/src/libs/mt32/MidiStreamParser.cpp \
+	$(CORE_DIR)/src/libs/mt32/BReverbModel.cpp \
+	$(CORE_DIR)/src/libs/mt32/Part.cpp \
+	$(CORE_DIR)/src/libs/mt32/Partial.cpp \
+	$(CORE_DIR)/src/libs/mt32/PartialManager.cpp \
+	$(CORE_DIR)/src/libs/mt32/Poly.cpp \
+	$(CORE_DIR)/src/libs/mt32/Synth.cpp \
+	$(CORE_DIR)/src/libs/mt32/FileStream.cpp \
+	$(CORE_DIR)/src/libs/mt32/Tables.cpp \
+	$(CORE_DIR)/src/libs/mt32/TVA.cpp \
+	$(CORE_DIR)/src/libs/mt32/TVF.cpp \
+	$(CORE_DIR)/src/libs/mt32/TVP.cpp \
+	$(CORE_DIR)/src/libs/mt32/LA32Ramp.cpp \
+	$(CORE_DIR)/src/libs/mt32/Analog.cpp \
+	$(CORE_DIR)/src/libs/mt32/LA32WaveGenerator.cpp \
+	$(CORE_DIR)/src/libs/mt32/LA32FloatWaveGenerator.cpp \
+	$(CORE_DIR)/src/libs/mt32/c_interface/c_interface.cpp \
+	$(CORE_DIR)/src/libs/mt32/ROMInfo.cpp \
+	$(CORE_DIR)/src/libs/mt32/sha1/sha1.cpp \
+	$(CORE_DIR)/src/libs/mt32/Display.cpp \
+	$(CORE_DIR)/src/libs/mt32/VersionTagging.cpp
 
 SOURCES_C := \
 	$(CORE_DIR)/src/gui/zipcrc.c \

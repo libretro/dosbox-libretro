@@ -43,7 +43,7 @@ Keyboard and mouse work as on a PC. With a gamepad:
 | L | Left Alt |
 | R | Left Shift |
 | A, B | Joystick buttons 1 and 2 (with the joystick option off: keypad Enter and Backspace) |
-| Left stick | Joystick |
+| Left stick | Joystick (with the joystick option off: arrow keys) |
 | Right stick | Mouse |
 | L2, R2 | Left and right mouse button |
 | L3 | On-screen keyboard (D-pad or left stick to move, A to press, B to close) |
@@ -63,9 +63,20 @@ On a touchscreen, a finger dragged across the picture moves the mouse and a shor
 | XMS, EMS, upper memory blocks | on (default), off |
 | CPU type | `auto` (default), `386`, `486`, `pentium`, `pentium_mmx`, `ppro_slow`, `pentium_ii`, `286`, `8086` |
 | DOS keyboard layout | `us` (default) and the layouts DOS knows (`uk`, `fr`, `gr`, `it`, `sp`...), or `auto` |
+| MIDI | `default`, `soundfont`, `mt32`, `retroarch`, `none` (see MIDI) |
 | Gamepad as joystick | on (default), off |
 
 All but the last take effect when content is started again. They are not used for `.conf` content or a game with its own configuration, whose settings apply.
+
+## MIDI
+
+Games that play music through the MPU-401 (General MIDI, MT-32) are heard through one of these:
+
+- `soundfont`: a General MIDI synthesizer (TinySoundFont) with a SoundFont from the frontend's system directory: the first `.sf2` file there, or the one `midiconfig` names in a configuration.
+- `mt32`: an emulated Roland MT-32 / CM-32L (munt), with the ROMs in the system directory: `MT32_CONTROL.ROM` and `MT32_PCM.ROM`, or `CM32L_CONTROL.ROM` and `CM32L_PCM.ROM`.
+- `retroarch`: the frontend's MIDI output (in RetroArch, Settings > MIDI > Output), to a hardware synthesizer or the host's own.
+
+`default` takes the first of `soundfont`, `retroarch` and `mt32` that is available. A configuration's `[midi] mididevice` picks one too.
 
 ## Memory
 
@@ -75,11 +86,10 @@ The emulated machine's memory is the frontend's system RAM (cheats, RetroAchieve
 
 Save states, and so run-ahead and rewind, hold the whole machine (DOSBox-X's own save state parts, in memory). A state loads into the same version of the core, with the same memory size and machine, while the same program runs as when it was saved; otherwise the frontend shows why it is not loaded. A state is about as large as the emulated memory plus the CPU core's cache (around 40 MB with 16 MB of memory).
 
-The core starts with DOSBox-X's default settings, not with a `dosbox-x.conf` of the user's, and never writes one. Closing the content quits without asking.
+Closing the content quits without asking.
 
 ## Not supported
 
-- Savestates and run-ahead.
 - Printing: there is no printer emulation, LPT1 is a file.
 - Networking (no NE2000 / slirp).
 
@@ -108,4 +118,4 @@ Besides the libretro layer, the core fixes some problems that show in it:
 
 ## License
 
-GNU General Public License v2 or later, as DOSBox-X. See `COPYING`.
+GNU General Public License v2 or later, as DOSBox-X. See `COPYING`. TinySoundFont (`src/libs/tsf`) is under the MIT license, see its `LICENSE`.
