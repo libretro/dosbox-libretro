@@ -45,7 +45,7 @@ void retrowave_init_dosbox(const std::string& bus, const std::string& path, cons
 		rc = retrowave_init_win32_serialport(&retrowave_global_context, path.c_str());
 #endif
 	} else if (bus == "spi") {
-#if defined (__linux__)
+#if defined (__linux__) && !defined(__LIBRETRO__)
 		auto scgs = string_split(spi_cs, ',');
 		int scg[2] = {0};
 

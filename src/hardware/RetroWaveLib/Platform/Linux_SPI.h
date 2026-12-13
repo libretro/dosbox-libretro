@@ -19,7 +19,9 @@
 
 #pragma once
 
-#ifdef __linux
+/* Not in the libretro core: no RetroWave board to drive there, and older
+ * kernel headers (the buildbot's) have no linux/gpio.h */
+#if defined(__linux) && !defined(__LIBRETRO__)
 
 #include <stdio.h>
 #include <stdlib.h>
