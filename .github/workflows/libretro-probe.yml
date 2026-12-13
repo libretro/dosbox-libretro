@@ -1,0 +1,24 @@
+name: libretro probe
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Configure (no build)
+      run: |
+        sudo apt-get update -qq && sudo apt-get install -y -qq autoconf automake libtool pkg-config nasm libsdl1.2-dev libpng-dev zlib1g-dev libncurses-dev >/dev/null
+        ./autogen.sh >/dev/null 2>&1
+        (cd vs/sdl && chmod +x configure && mkdir -p probe && cd probe && ../configure --enable-static --disable-shared --disable-video-x11 --disable-video-opengl --disable-x11-shared --disable-pulseaudio --disable-alsa --disable-oss --disable-esd --disable-arts --disable-nas --disable-video-fbcon --disable-video-directfb --disable-video-dga --disable-cdrom --disable-joystick >/dev/null) && cp vs/sdl/probe/include/SDL_config.h sdl_config.h
+        mkdir -p probe-out && cp sdl_config.h probe-out/
+        ./configure --disable-debug --disable-x11 --disable-alsa-midi --disable-libfluidsynth --disable-mt32 --disable-libslirp --disable-libpcap --disable-freetype --disable-printer > probe-out/configure.log 2>&1 || true
+        cp config.h probe-out/ 2>/dev/null || true
+        tail -40 probe-out/configure.log
+        (cd src && make -n 2>/dev/null | grep -E "^(g\+\+|gcc)" | head -3) > probe-out/make-n.txt || true
+        grep -n "SDL_VIDEO_DRIVER\|SDL_AUDIO_DRIVER\|SDL_THREAD\|SDL_TIMER" probe-out/sdl_config.h || true
+        wc -l probe-out/config.h
+    - uses: actions/upload-artifact@v4
+      with:
+        name: probe
+        path: probe-out

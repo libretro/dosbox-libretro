@@ -1,0 +1,61 @@
+name: libretro platforms
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { name: linux-i686, os: ubuntu-22.04 }
+        - { name: windows-x64, os: ubuntu-22.04, triplet: x86_64-w64-mingw32, pkg: g++-mingw-w64-x86-64-posix }
+        - { name: windows-i686, os: ubuntu-22.04, triplet: i686-w64-mingw32, pkg: g++-mingw-w64-i686-posix }
+        - { name: osx-x64, os: macos-15-intel }
+        - { name: osx-arm64, os: macos-15 }
+        - { name: webos-armv7a, os: ubuntu-22.04, triplet: arm-linux-gnueabi, pkg: g++-arm-linux-gnueabi }
+        - { name: android-armeabi-v7a, os: ubuntu-22.04, abi: armeabi-v7a }
+        - { name: android-arm64-v8a, os: ubuntu-22.04, abi: arm64-v8a }
+        - { name: android-x86, os: ubuntu-22.04, abi: x86 }
+        - { name: android-x86_64, os: ubuntu-22.04, abi: x86_64 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: true
+    - name: Build
+      shell: bash
+      run: |
+        set +e
+        N=$(getconf _NPROCESSORS_ONLN)
+        case "${{ matrix.name }}" in
+        linux-i686)
+          docker run --rm --platform linux/386 -v "$PWD":/src -w /src i386/ubuntu:focal bash -c "apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq g++ make >/dev/null && make -C libretro -k -j$N" > make.log 2>&1; rc=$?
+          OUT=libretro/dosbox_libretro.so ;;
+        windows-*|webos-*)
+          sudo apt-get update -qq >/dev/null; sudo apt-get install -y -qq ${{ matrix.pkg }} >/dev/null
+          T=${{ matrix.triplet }}; S=; case $T in *mingw32) S=-posix; P=win;; *) P=webos;; esac
+          make -C libretro -k -j$N platform=$P CC=$T-gcc$S CXX=$T-g++$S AR=$T-ar > make.log 2>&1; rc=$?
+          OUT=$(ls libretro/dosbox_libretro.dll libretro/dosbox_libretro.so 2>/dev/null) ;;
+        osx-*)
+          make -C libretro -k -j$N platform=osx > make.log 2>&1; rc=$?
+          OUT=libretro/dosbox_libretro.dylib ;;
+        android-*)
+          $ANDROID_NDK_LATEST_HOME/ndk-build -C libretro/jni -k -j$N APP_ABI=${{ matrix.abi }} > make.log 2>&1; rc=$?
+          OUT=libretro/libs/${{ matrix.abi }}/libretro.so ;;
+        esac
+        echo "make exit $rc"
+        echo "ERRORS-BEGIN"
+        grep -E "error:|undefined reference|undefined symbol|No rule to make|Undefined symbols" make.log | sed "s|$PWD/||;s|/src/||" | sort | uniq -c | sort -rn | cut -c1-230 | head -60
+        echo "ERRORS-END"
+        tail -4 make.log
+        ls -la $OUT
+        mkdir -p out; cp $OUT out/ 2>/dev/null
+        exit $rc
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: dosbox_libretro-${{ matrix.name }}
+        path: |
+          out/
+          make.log
