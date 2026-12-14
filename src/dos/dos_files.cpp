@@ -70,6 +70,8 @@ void DOS_AddDays(uint8_t days);
 #include <time.h>
 
 #ifndef _MACPORTS_TIME_H_
+/* SDK 10.12 and newer declare clockid_t and clock_gettime even when targeting older macOS */
+#if !defined(CLOCK_REALTIME)
 typedef enum {
     _CLOCK_REALTIME = 0,
 #if !defined(CLOCK_REALTIME)
@@ -106,12 +108,10 @@ typedef enum {
 #define CLOCK_THREAD_CPUTIME_ID _CLOCK_THREAD_CPUTIME_ID
 #endif
 } clockid_t;
-
-#ifdef __cplusplus
-extern "C" {
 #endif
 
-int clock_gettime(clockid_t clk_id, struct timespec* tp) {
+#define clock_gettime dosbox_clock_gettime
+static int clock_gettime(clockid_t clk_id, struct timespec* tp) {
     if (!tp) {
         errno = EINVAL;
         return -1;
@@ -180,10 +180,6 @@ int clock_gettime(clockid_t clk_id, struct timespec* tp) {
             return -1;
     }
 }
-
-#ifdef __cplusplus
-}
-#endif
 #endif // _MACPORTS_TIME_H_
 
 #endif // __MAC_OS_X_VERSION_MIN_REQUIRED < 101200

@@ -19,7 +19,7 @@
 
 #include "Linux_SPI.h"
 
-#ifdef __linux
+#if defined(__linux) && !defined(__LIBRETRO__)
 
 static const char log_tag[] = "retrowave platform linux_spi";
 

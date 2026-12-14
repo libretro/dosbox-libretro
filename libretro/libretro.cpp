@@ -30,6 +30,7 @@
 
 #include "libretro_dosbox_x.h"
 #include "libretro_vfs.h"
+#include "libs/physfs/physfs.h"
 
 /* src/hardware/joystick.cpp (Bitu as libretro/config.h has it) */
 void JOYSTICK_Enable(uintptr_t which, bool enabled);
@@ -312,12 +313,37 @@ static std::string lower(std::string s)
     return s;
 }
 
-/* The program a ZIP of a game runs: its folder (when everything is in one)
- * and the one .exe/.com/.bat there that is not a setup program, the one
- * named as the folder or the ZIP if there are more; empty when unsure */
-static void zip_program(const std::string &path, std::string &folder, std::string &program)
+/* The files of a 7z, two levels deep, read with the physfs that mounts it */
+static std::vector<std::string> sevenzip_names(const std::string &path)
 {
-    const std::vector<std::string> names = zip_names(path);
+    std::vector<std::string> names;
+    if (PHYSFS_isInit() || !PHYSFS_init("/"))
+        return names;
+    if (PHYSFS_mount(path.c_str(), NULL, 0)) {
+        char **top = PHYSFS_enumerateFiles("");
+        for (char **t = top; t && *t; t++) {
+            if (PHYSFS_isDirectory(*t)) {
+                char **sub = PHYSFS_enumerateFiles(*t);
+                for (char **s = sub; s && *s; s++)
+                    names.push_back(std::string(*t) + "/" + *s);
+                PHYSFS_freeList(sub);
+            } else
+                names.push_back(*t);
+        }
+        PHYSFS_freeList(top);
+        PHYSFS_unmount(path.c_str());
+    }
+    PHYSFS_deinit();
+    return names;
+}
+
+/* The program an archive of a game runs: its folder (when everything is in
+ * one) and the one .exe/.com/.bat there that is not a setup program or a
+ * readme, the one named as the folder or the archive if there are more;
+ * empty when unsure */
+static void archive_program(const std::string &path, bool zip, std::string &folder, std::string &program)
+{
+    const std::vector<std::string> names = zip ? zip_names(path) : sevenzip_names(path);
     folder.clear();
     program.clear();
     if (names.empty())
@@ -346,7 +372,8 @@ static void zip_program(const std::string &path, std::string &folder, std::strin
         if (ext != ".exe" && ext != ".com" && ext != ".bat")
             continue;
         if (l.find("setup") != std::string::npos || l.find("install") != std::string::npos ||
-            l.find("config") != std::string::npos || l.find("setsound") != std::string::npos)
+            l.find("config") != std::string::npos || l.find("setsound") != std::string::npos ||
+            l.find("readme") != std::string::npos)
             continue;
         found.push_back(rel);
     }
@@ -517,7 +544,12 @@ static void emu_entry(void)
     /* closing the content quits without asking */
     args.push_back("-set");
     args.push_back("dosbox quit warning=false");
-    const std::string ext = content_path.size() > 4 ? lower(content_path.substr(content_path.size() - 4)) : "";
+    /* DOS=HIGH turns A20 on, which crashes older programs that wrap around
+     * 1 MB (DOSBox did not load DOS high); low costs no conventional memory */
+    args.push_back("-set");
+    args.push_back("config dos=low, umb");
+    const size_t dot = content_path.find_last_of("./\\");
+    const std::string ext = dot != std::string::npos && content_path[dot] == '.' ? lower(content_path.substr(dot)) : "";
     const bool is_conf = content_path.size() > 5 && lower(content_path.substr(content_path.size() - 5)) == ".conf";
     /* Configurations: system/dosbox-x.conf for every game, then the game's
      * own (GAME.conf, dosbox.conf beside the content). A configuration as
@@ -540,8 +572,7 @@ static void emu_entry(void)
         /* mounted as C: (physfs), the game's program run if it is clear
          * which one; else at the prompt in its folder */
         std::string folder, program;
-        if (ext == ".zip")
-            zip_program(content_path, folder, program);
+        archive_program(content_path, ext == ".zip", folder, program);
         args.push_back("-c");
         args.push_back("MOUNT C \"" + content_path + "\"");
         args.push_back("-c");
