@@ -23,6 +23,10 @@
 #include "setup.h"
 #include "control.h"
 #include "support.h"
+#ifdef __LIBRETRO__
+#include <memory>
+#include "libretro_vfs.h" /* a configuration on the frontend's VFS */
+#endif
 
 #include <assert.h>
 #include <fstream>
@@ -1221,7 +1225,16 @@ bool Config::ParseConfigFile(char const * const configfilename) {
     if (strlen(configfilename) >= PATH_MAX) {
         LOG_MSG("Warning: config file path %u characters is too long: %s", (unsigned int)strlen(configfilename), configfilename);
     }
+#ifdef __LIBRETRO__
+    std::unique_ptr<std::istream> in_stream(lrvfs_istream(configfilename, false));
+    if (!in_stream) {
+        LOG(LOG_MISC,LOG_NORMAL)("CONFIG: Failed Loading %s as a config file", configfilename);
+        return false;
+    }
+    std::istream &in = *in_stream;
+#else
     ifstream in(configfilename);
+#endif
     if (!in) {
         LOG(LOG_MISC,LOG_NORMAL)("CONFIG: Failed Loading %s as a config file", configfilename);
         return false;
