@@ -59,7 +59,7 @@ else ifeq ($(platform), webos)
 # LG webOS: Linux on ARM, the toolchain from the environment
 TARGET := $(TARGET_NAME)_libretro.so
 SHARED := -shared -Wl,--version-script=link.T -Wl,--no-undefined
-LIBS += -lpthread -lm -lrt
+LIBS += -lpthread -lm -lrt -ldl
 else ifneq ($(findstring win,$(platform)),)
 TARGET := $(TARGET_NAME)_libretro.dll
 SHARED := -shared -static-libgcc -static-libstdc++ -Wl,--version-script=link.T
