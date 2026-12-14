@@ -544,6 +544,10 @@ static void emu_entry(void)
     /* closing the content quits without asking */
     args.push_back("-set");
     args.push_back("dosbox quit warning=false");
+    /* DOS=HIGH turns A20 on, which crashes older programs that wrap around
+     * 1 MB (DOSBox did not load DOS high); low costs no conventional memory */
+    args.push_back("-set");
+    args.push_back("config dos=low, umb");
     const size_t dot = content_path.find_last_of("./\\");
     const std::string ext = dot != std::string::npos && content_path[dot] == '.' ? lower(content_path.substr(dot)) : "";
     const bool is_conf = content_path.size() > 5 && lower(content_path.substr(content_path.size() - 5)) == ".conf";
