@@ -599,17 +599,7 @@ SOURCES_C += \
 	$(CORE_DIR)/src/libs/decoders/internal/opus/src/opus_projection_decoder.c \
 	$(CORE_DIR)/src/libs/decoders/internal/opus/src/opus_projection_encoder.c \
 	$(CORE_DIR)/src/libs/decoders/internal/opus/src/repacketizer.c \
-	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/buffer.c \
-	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/fftwrap.c \
-	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/filterbank.c \
-	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/jitter.c \
-	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/kiss_fftr.c \
-	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/kiss_fft_speex.c \
-	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/mdf.c \
-	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/preprocess.c \
-	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/resample.c \
-	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/scal.c \
-	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/smallft.c
+	$(CORE_DIR)/src/libs/decoders/internal/speexdsp/resample.c
 
 # SDL 1.2 CD-ROM API, with no drives
 SOURCES_C += \
