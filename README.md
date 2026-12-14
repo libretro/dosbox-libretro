@@ -98,7 +98,7 @@ Closing the content quits without asking.
 
 The libretro buildbot jobs in `.gitlab-ci.yml` build Linux (x86_64, i686, aarch64), Windows (x86_64, i686), macOS (x86_64, arm64), Android (armeabi-v7a, arm64-v8a, x86, x86_64), Nintendo Switch (libnx), Switch 2 (libounce) and webOS (armv7a).
 
-Builds of this fork: [releases](https://github.com/WizzardSK/dosboxx-libretro/releases) (Linux x86_64 and aarch64, Windows x86_64).
+Install the core in RetroArch with Online Updater → Core Downloader, or get a nightly build from [buildbot.libretro.com](https://buildbot.libretro.com/nightly/).
 
 ## Building
 
