@@ -31,9 +31,9 @@
 #else
 #undef C_DYNREC
 #endif
-/* Vita, 3DS and Wii U: no executable memory the core can get the way it
- * does elsewhere, so the interpreter */
-#if defined(VITA) || defined(_3DS) || defined(WIIU)
+/* Vita, 3DS, Wii U, iOS and tvOS: no executable memory the core can get
+ * the way it does elsewhere, so the interpreter */
+#if defined(VITA) || defined(_3DS) || defined(WIIU) || defined(IOS)
 #undef C_DYNREC
 #endif
 /* Switch and Switch 2: the dynamic core runs in their JIT memory
