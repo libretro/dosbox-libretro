@@ -79,7 +79,8 @@ CXX := arm-vita-eabi-g++
 AR := arm-vita-eabi-ar
 STATIC_LINKING := 1
 fpic := -mthumb -mcpu=cortex-a9 -mfloat-abi=hard -mword-relocations -fno-optimize-sibling-calls
-PLATFORM_DEFINES := -DVITA -I$(CORE_DIR)/libretro/switch/include
+# PATH_MAX: not in its limits.h; ESFMu's ARM assembly does not fit Thumb
+PLATFORM_DEFINES := -DVITA -DPATH_MAX=1024 -D_ESFMU_DISABLE_ASM_OPTIMIZATIONS -I$(CORE_DIR)/libretro/switch/include
 SWITCH_CFLAGS := -include unistd.h -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration
 else ifeq ($(platform), ctr)
 # Nintendo 3DS: a static core linked into RetroArch

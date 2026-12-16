@@ -260,7 +260,7 @@ int get_expanded_files(const std::string &path, std::vector<std::string> &paths,
     if (d) {
         while ((dir = readdir(d)) != NULL) {
             host_cnv_char_t *temp_name = CodePageHostToGuest(dir->d_name);
-#if defined(HAIKU)
+#if defined(HAIKU) || defined(VITA) /* no d_type in their dirent */
             struct stat path_stat;
             stat(dir->d_name, &path_stat);
             bool is_regular_file = S_ISREG(path_stat.st_mode);
