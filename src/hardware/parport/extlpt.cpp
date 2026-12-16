@@ -281,8 +281,12 @@ LPTTransport *CreatePipeTransport(int portnr, const std::string &path, bool serv
 		struct timeval tv;
 		tv.tv_sec = FRAME_IO_TIMEOUT_MS / 1000;
 		tv.tv_usec = (FRAME_IO_TIMEOUT_MS % 1000) * 1000;
+#if defined(SO_RCVTIMEO) && defined(SO_SNDTIMEO) /* not in the Wii U's socket library */
 		setsockopt(sockFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 		setsockopt(sockFd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#else
+		(void)tv;
+#endif
 	}
 
 	LOG_MSG("parallel%d: Connected to %s for external LPT passthrough (%s mode).",
