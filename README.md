@@ -108,6 +108,10 @@ make -C libretro -j$(nproc)
 
 This builds `libretro/dosbox_libretro.so` (`.dll` on Windows, `.dylib` on macOS). `platform=` selects another target as in other libretro cores; `libretro/Makefile` lists them.
 
+## Upstream
+
+Based on DOSBox-X 2026.12.01, with upstream's later NE2000 fix (#6952, 16 December 2026).
+
 ## Fixes in the core
 
 Besides the libretro layer, the core fixes some problems that show in it:
