@@ -89,7 +89,8 @@ CXX := $(DEVKITARM)/bin/arm-none-eabi-g++
 AR := $(DEVKITARM)/bin/arm-none-eabi-ar
 STATIC_LINKING := 1
 fpic := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mword-relocations
-PLATFORM_DEFINES := -DARM11 -D_3DS -I$(CORE_DIR)/libretro/switch/include -I$(DEVKITPRO)/libctru/include
+# uint32_t as unsigned int, as on the other targets (newlib makes it long)
+PLATFORM_DEFINES := -U__INT32_TYPE__ -U__UINT32_TYPE__ -D__INT32_TYPE__=int -D__UINT32_TYPE__="unsigned int" -DARM11 -D_3DS -I$(CORE_DIR)/libretro/switch/include -I$(DEVKITPRO)/libctru/include
 SWITCH_CFLAGS := -include unistd.h -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration
 else ifeq ($(platform), wiiu)
 # Nintendo Wii U: a static core linked into RetroArch (big-endian PowerPC)
@@ -99,7 +100,7 @@ CXX := $(DEVKITPPC)/bin/powerpc-eabi-g++
 AR := $(DEVKITPPC)/bin/powerpc-eabi-ar
 STATIC_LINKING := 1
 fpic := -mcpu=750 -meabi -mhard-float
-PLATFORM_DEFINES := -DGEKKO -DWIIU -DHW_RVL -DMSB_FIRST -DWORDS_BIGENDIAN=1 -D__POWERPC__ -D__ppc__ -I$(CORE_DIR)/libretro/switch/include \
+PLATFORM_DEFINES := -U__INT32_TYPE__ -U__UINT32_TYPE__ -D__INT32_TYPE__=int -D__UINT32_TYPE__="unsigned int" -DGEKKO -DWIIU -DHW_RVL -DMSB_FIRST -DWORDS_BIGENDIAN=1 -D__POWERPC__ -D__ppc__ -I$(CORE_DIR)/libretro/switch/include \
 	$(if $(wildcard $(DEVKITPRO)/wut/include/sys/socket.h),-I$(DEVKITPRO)/wut/include)
 SWITCH_CFLAGS := -include unistd.h -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration
 else ifeq ($(platform), webos)

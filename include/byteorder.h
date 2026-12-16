@@ -106,7 +106,7 @@
 #define be64toh(x) OSSwapBigToHostInt64(x)
 #define le64toh(x) OSSwapLittleToHostInt64(x)
 
-#elif defined(__SWITCH__)
+#elif defined(__SWITCH__) || defined(VITA) || defined(_3DS) || defined(WIIU)
 
 #include <endian.h>
 
