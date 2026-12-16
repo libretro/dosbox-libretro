@@ -4,6 +4,8 @@ A libretro core of [DOSBox-X](https://github.com/joncampbell123/dosbox-x) for [R
 
 The emulator is the upstream DOSBox-X source; the libretro layer is in `libretro/`. The upstream project, its documentation and its wiki are at [dosbox-x.com](https://dosbox-x.com).
 
+**Upstream:** DOSBox-X 2026.12.01, with upstream's later NE2000 fix (#6952, 16 December 2026). The frontend shows the core's version as `2026.12.01 (libretro core <commit>)`.
+
 ## Content
 
 | Content | What the core does |
@@ -107,10 +109,6 @@ make -C libretro -j$(nproc)
 ```
 
 This builds `libretro/dosbox_libretro.so` (`.dll` on Windows, `.dylib` on macOS). `platform=` selects another target as in other libretro cores; `libretro/Makefile` lists them.
-
-## Upstream
-
-Based on DOSBox-X 2026.12.01, with upstream's later NE2000 fix (#6952, 16 December 2026).
 
 ## Fixes in the core
 

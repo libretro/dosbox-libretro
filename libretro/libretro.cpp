@@ -1164,7 +1164,11 @@ RETRO_API void retro_get_system_info(struct retro_system_info *info)
 {
     memset(info, 0, sizeof(*info));
     info->library_name = "DOSBox-X";
+#ifdef GIT_VERSION
+    info->library_version = "2026.12.01 (libretro core " GIT_VERSION ")";
+#else
     info->library_version = "2026.12.01";
+#endif
     info->valid_extensions = "exe|com|bat|conf|img|ima|vhd|iso|cue|chd|m3u|zip|7z";
     info->need_fullpath = true;
     info->block_extract = true;
