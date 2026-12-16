@@ -31,10 +31,16 @@
 #else
 #undef C_DYNREC
 #endif
+/* Vita, 3DS and Wii U: no executable memory the core can get the way it
+ * does elsewhere, so the interpreter */
+#if defined(VITA) || defined(_3DS) || defined(WIIU)
+#undef C_DYNREC
+#endif
 /* Switch and Switch 2: the dynamic core runs in their JIT memory
  * (src/cpu/dyn_jit_switch.h) */
 
-#if !defined(_WIN32) && !defined(HAVE_LIBNX) && !defined(__SWITCH2__)
+#if !defined(_WIN32) && !defined(HAVE_LIBNX) && !defined(__SWITCH2__) && \
+    !defined(VITA) && !defined(_3DS) && !defined(WIIU)
 #define C_HAVE_MMAP 1
 #define C_HAVE_MPROTECT 1
 #define C_HAVE_POSIX_MEMALIGN 1
