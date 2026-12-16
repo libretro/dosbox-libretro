@@ -54,6 +54,12 @@
 #if defined(__linux__) && !defined(__ANDROID__)
 #define LINUX 1
 #endif
+#if defined(VITA) || defined(_3DS) || defined(WIIU)
+#include <limits.h>
+#ifndef PATH_MAX
+#define PATH_MAX 1024 /* not in these C libraries */
+#endif
+#endif
 
 #define HAVE_INTTYPES_H 1
 #define HAVE_STDINT_H 1
