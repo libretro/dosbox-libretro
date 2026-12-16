@@ -74,6 +74,11 @@ include Makefile.common
 DEFINES := -D__LIBRETRO__ -DHAVE_CONFIG_H -DRESDIR=\"\" $(PLATFORM_DEFINES)
 # libpng from vs/ is built without its NEON filter sources
 DEFINES += -DPNG_ARM_NEON_OPT=0
+# The core's commit, shown with the version in the frontend
+GIT_VERSION := $(shell git rev-parse --short=7 HEAD 2>/dev/null)
+ifneq ($(GIT_VERSION),)
+DEFINES += -DGIT_VERSION=\"$(GIT_VERSION)\"
+endif
 ifeq ($(findstring win,$(platform)),)
 # zlib's gz* functions need unistd.h (clang refuses implicit declarations)
 DEFINES += -DZ_HAVE_UNISTD_H

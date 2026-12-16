@@ -12,6 +12,10 @@ LOCAL_CFLAGS    := -D__LIBRETRO__ -DHAVE_CONFIG_H -DRESDIR=\"\" -DPNG_ARM_NEON_O
 ifneq ($(filter armeabi-v7a x86,$(TARGET_ARCH_ABI)),)
 LOCAL_CFLAGS    += -D_FILE_OFFSET_BITS=32
 endif
+GIT_VERSION := $(shell git -C $(LOCAL_PATH) rev-parse --short=7 HEAD 2>/dev/null)
+ifneq ($(GIT_VERSION),)
+LOCAL_CFLAGS    += -DGIT_VERSION=\"$(GIT_VERSION)\"
+endif
 LOCAL_CPPFLAGS  := -std=gnu++14
 LOCAL_CPP_FEATURES := exceptions rtti
 LOCAL_LDFLAGS   := -Wl,-version-script=$(LOCAL_PATH)/../link.T
