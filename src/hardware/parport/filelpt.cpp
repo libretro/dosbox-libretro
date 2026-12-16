@@ -31,6 +31,9 @@
 #if defined(WIN32)
 #include "Shellapi.h"
 #endif
+#if defined(IOS) /* iOS and tvOS cannot run host commands */
+#define system(cmd) (-1)
+#endif
 
 extern std::string pathprt;
 void ResolvePath(std::string& in);

@@ -7212,6 +7212,9 @@ static void show_warning(char const * const message) {
     ApplyPreventCap();
 }
 
+#if defined(IOS) /* tvOS has no exec*() */
+#define execlp(...) (-1)
+#endif
 static void launcheditor(std::string edit) {
     if (control->configfiles.size() && control->configfiles.front().size())
         execlp(edit.c_str(),edit.c_str(),control->configfiles.front().c_str(),(char*) 0);

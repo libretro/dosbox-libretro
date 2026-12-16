@@ -70,7 +70,7 @@ CC := cc -arch arm64 -isysroot $(IOSSDK) $(MINVER)
 CXX := c++ -arch arm64 -isysroot $(IOSSDK) $(MINVER)
 SHARED := -dynamiclib
 LIBS += -framework CoreFoundation -framework AudioToolbox
-PLATFORM_DEFINES := -DHAVE_POSIX_MEMALIGN=1 -DIOS -include $(CORE_DIR)/libretro/ios/no_system.h
+PLATFORM_DEFINES := -DHAVE_POSIX_MEMALIGN=1 -DIOS
 else ifeq ($(platform), vita)
 # PlayStation Vita: a static core linked into RetroArch
 TARGET := $(TARGET_NAME)_libretro_$(platform).a
