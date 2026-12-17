@@ -55,6 +55,55 @@ SWITCH_CFLAGS := -include unistd.h -Wno-error=incompatible-pointer-types -Wno-er
 # LDFLAGS already; given twice, the linker script is an error
 SWITCH2_SPECS := $(if $(findstring switch_shared.specs,$(LDFLAGS)),,-specs=$(DEVKITPRO)/libounce/switch_shared.specs)
 SHARED := -shared $(SWITCH2_SPECS) -Wl,-soname,$(TARGET_NAME)_libretro_$(platform).nro -Wl,-Bsymbolic -Wl,--version-script=link.T -Wl,-z,nodelete
+else ifneq ($(filter ios-arm64 tvos-arm64,$(platform)),)
+# iOS and tvOS (arm64): macOS's build with the device SDK
+ifeq ($(platform), tvos-arm64)
+TARGET := $(TARGET_NAME)_libretro_tvos.dylib
+IOSSDK ?= $(shell xcodebuild -version -sdk appletvos Path)
+MINVER := -mappletvos-version-min=11.0
+else
+TARGET := $(TARGET_NAME)_libretro_ios.dylib
+IOSSDK ?= $(shell xcodebuild -version -sdk iphoneos Path)
+MINVER := -miphoneos-version-min=11.0
+endif
+CC := cc -arch arm64 -isysroot $(IOSSDK) $(MINVER)
+CXX := c++ -arch arm64 -isysroot $(IOSSDK) $(MINVER)
+SHARED := -dynamiclib
+LIBS += -framework CoreFoundation -framework AudioToolbox
+PLATFORM_DEFINES := -DHAVE_POSIX_MEMALIGN=1 -DIOS
+else ifeq ($(platform), vita)
+# PlayStation Vita: a static core linked into RetroArch
+TARGET := $(TARGET_NAME)_libretro_$(platform).a
+CC := arm-vita-eabi-gcc
+CXX := arm-vita-eabi-g++
+AR := arm-vita-eabi-ar
+STATIC_LINKING := 1
+fpic := -mthumb -mcpu=cortex-a9 -mfloat-abi=hard -mword-relocations -fno-optimize-sibling-calls
+# PATH_MAX: not in its limits.h; ESFMu's ARM assembly does not fit Thumb
+PLATFORM_DEFINES := -DVITA -DPATH_MAX=1024 -D_ESFMU_DISABLE_ASM_OPTIMIZATIONS -I$(CORE_DIR)/libretro/switch/include
+SWITCH_CFLAGS := -include unistd.h -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration
+else ifeq ($(platform), ctr)
+# Nintendo 3DS: a static core linked into RetroArch
+TARGET := $(TARGET_NAME)_libretro_$(platform).a
+CC := $(DEVKITARM)/bin/arm-none-eabi-gcc
+CXX := $(DEVKITARM)/bin/arm-none-eabi-g++
+AR := $(DEVKITARM)/bin/arm-none-eabi-ar
+STATIC_LINKING := 1
+fpic := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mword-relocations
+# uint32_t as unsigned int, as on the other targets (newlib makes it long)
+PLATFORM_DEFINES := -U__INT32_TYPE__ -U__UINT32_TYPE__ -D__INT32_TYPE__=int -D__UINT32_TYPE__="unsigned int" -DARM11 -D_3DS -I$(CORE_DIR)/libretro/switch/include -I$(DEVKITPRO)/libctru/include
+SWITCH_CFLAGS := -include unistd.h -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration
+else ifeq ($(platform), wiiu)
+# Nintendo Wii U: a static core linked into RetroArch (big-endian PowerPC)
+TARGET := $(TARGET_NAME)_libretro_$(platform).a
+CC := $(DEVKITPPC)/bin/powerpc-eabi-gcc
+CXX := $(DEVKITPPC)/bin/powerpc-eabi-g++
+AR := $(DEVKITPPC)/bin/powerpc-eabi-ar
+STATIC_LINKING := 1
+fpic := -mcpu=750 -meabi -mhard-float
+PLATFORM_DEFINES := -U__INT32_TYPE__ -U__UINT32_TYPE__ -D__INT32_TYPE__=int -D__UINT32_TYPE__="unsigned int" -DGEKKO -DWIIU -DHW_RVL -DMSB_FIRST -DWORDS_BIGENDIAN=1 -D__POWERPC__ -D__ppc__ -I$(CORE_DIR)/libretro/switch/include \
+	$(if $(wildcard $(DEVKITPRO)/wut/include/sys/socket.h),-I$(DEVKITPRO)/wut/include)
+SWITCH_CFLAGS := -include unistd.h -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration
 else ifeq ($(platform), webos)
 # LG webOS: Linux on ARM, the toolchain from the environment
 TARGET := $(TARGET_NAME)_libretro.so
@@ -93,7 +142,7 @@ WARN := -w
 CFLAGS += $(fpic) $(OPT) $(DEFINES) $(INCFLAGS) $(WARN) $(SWITCH_CFLAGS)
 CXXFLAGS += $(fpic) $(OPT) $(DEFINES) $(INCFLAGS) $(WARN) -std=gnu++14
 
-ifneq ($(filter libnx libounce,$(platform)),)
+ifneq ($(filter libnx libounce vita ctr wiiu,$(platform)),)
 SOURCES_CXX += $(CORE_DIR)/libretro/switch/switch_stubs.cpp
 endif
 ifeq ($(findstring win,$(platform)),)

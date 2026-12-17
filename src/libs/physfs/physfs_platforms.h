@@ -71,7 +71,7 @@
 #  define PHYSFS_NO_CDROM_SUPPORT 1
 #  define PHYSFS_PLATFORM_UNIX 1
 #  define PHYSFS_PLATFORM_POSIX 1
-#elif defined(__SWITCH__)
+#elif defined(__SWITCH__) || defined(VITA) || defined(_3DS) || defined(WIIU)
 #  define PHYSFS_NO_CDROM_SUPPORT 1
 #  define PHYSFS_PLATFORM_UNIX 1
 #  define PHYSFS_PLATFORM_POSIX 1

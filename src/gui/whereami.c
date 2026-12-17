@@ -878,7 +878,7 @@ int WAI_PREFIX(getModulePath)(char* out, int capacity, int* dirname_length) {
     return len;
 }
 
-#elif defined(__SWITCH__)
+#elif defined(__SWITCH__) || defined(VITA) || defined(_3DS) || defined(WIIU)
 
 WAI_FUNCSPEC
 int WAI_PREFIX(getExecutablePath)(char* out, int capacity, int* dirname_length)

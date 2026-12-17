@@ -27,6 +27,9 @@
 #if defined(WIN32)
 #include "Shellapi.h"
 #endif
+#if defined(IOS) /* iOS and tvOS cannot run host commands */
+#define system(cmd) (-1)
+#endif
 
 void ResolvePath(std::string& in);
 CSerialFile::CSerialFile(Bitu id,CommandLine* cmd,bool sq):CSerial(id, cmd) {

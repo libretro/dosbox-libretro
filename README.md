@@ -98,7 +98,7 @@ Closing the content quits without asking.
 
 ## Platforms
 
-The libretro buildbot jobs in `.gitlab-ci.yml` build Linux (x86_64, i686, aarch64), Windows (x86_64, i686), macOS (x86_64, arm64), Android (armeabi-v7a, arm64-v8a, x86, x86_64), Nintendo Switch (libnx), Switch 2 (libounce) and webOS (armv7a).
+The libretro buildbot jobs in `.gitlab-ci.yml` build Linux (x86_64, i686, aarch64), Windows (x86_64, i686), macOS (x86_64, arm64), iOS and tvOS (arm64), Android (armeabi-v7a, arm64-v8a, x86, x86_64), Nintendo Switch (libnx), Switch 2 (libounce), Nintendo 3DS, Wii U, PlayStation Vita and webOS (armv7a). On iOS, tvOS, 3DS, Wii U and Vita the dynamic recompiler is off and the CPU is emulated by the interpreter: each needs its own way to get memory that generated code can run from, which the core does not have yet.
 
 Install the core in RetroArch with Online Updater → Core Downloader, or get a nightly build from [buildbot.libretro.com](https://buildbot.libretro.com/nightly/).
 

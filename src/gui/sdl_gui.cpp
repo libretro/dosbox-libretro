@@ -81,6 +81,9 @@
 
 #include <unordered_map>
 #include <output/output_ttf.h>
+#if defined(IOS) /* iOS and tvOS cannot run host commands */
+#define system(cmd) (-1)
+#endif
 
 #ifdef DOSBOXMENU_EXTERNALLY_MANAGED
 static DOSBoxMenu guiMenu, nullMenu;

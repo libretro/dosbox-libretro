@@ -31,10 +31,16 @@
 #else
 #undef C_DYNREC
 #endif
+/* Vita, 3DS, Wii U, iOS and tvOS: no executable memory the core can get
+ * the way it does elsewhere, so the interpreter */
+#if defined(VITA) || defined(_3DS) || defined(WIIU) || defined(IOS)
+#undef C_DYNREC
+#endif
 /* Switch and Switch 2: the dynamic core runs in their JIT memory
  * (src/cpu/dyn_jit_switch.h) */
 
-#if !defined(_WIN32) && !defined(HAVE_LIBNX) && !defined(__SWITCH2__)
+#if !defined(_WIN32) && !defined(HAVE_LIBNX) && !defined(__SWITCH2__) && \
+    !defined(VITA) && !defined(_3DS) && !defined(WIIU)
 #define C_HAVE_MMAP 1
 #define C_HAVE_MPROTECT 1
 #define C_HAVE_POSIX_MEMALIGN 1
@@ -47,6 +53,12 @@
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
 #define LINUX 1
+#endif
+#if defined(VITA) || defined(_3DS) || defined(WIIU)
+#include <limits.h>
+#ifndef PATH_MAX
+#define PATH_MAX 1024 /* not in these C libraries */
+#endif
 #endif
 
 #define HAVE_INTTYPES_H 1
