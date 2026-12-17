@@ -58,14 +58,6 @@ include:
     file: '/android-jni.yml'
 
   ################################## CONSOLES ################################
-  # Nintendo 3DS
-  - project: 'libretro-infrastructure/ci-templates'
-    file: '/ctr-static.yml'
-
-  # Nintendo Wii U
-  - project: 'libretro-infrastructure/ci-templates'
-    file: '/wiiu-static.yml'
-
   # Nintendo Switch
   - project: 'libretro-infrastructure/ci-templates'
     file: '/libnx-static.yml'
@@ -174,18 +166,6 @@ android-x86:
     - .core-defs
 
 ################################### CONSOLES #################################
-# Nintendo 3DS
-libretro-build-ctr:
-  extends:
-    - .libretro-ctr-static-retroarch-master
-    - .core-defs
-
-# Nintendo Wii U
-libretro-build-wiiu:
-  extends:
-    - .libretro-wiiu-static-retroarch-master
-    - .core-defs
-
 # PlayStation Vita
 libretro-build-vita:
   extends:

@@ -1,4 +1,5 @@
-/* Switch / Switch 2: what DOSBox-X calls and the C library there lacks.
+/* Switch, Switch 2 and Vita: what DOSBox-X calls and the C library there
+ * lacks.
  * Weak, so a library that has one wins. */
 #include <errno.h>
 #include <stdio.h>
@@ -33,5 +34,6 @@ WEAK uid_t getuid(void) { return 0; }
 WEAK FILE *popen(const char *, const char *) { errno = ENOSYS; return NULL; }
 WEAK int pclose(FILE *) { return -1; }
 WEAK int pthread_sigmask(int, const sigset_t *, sigset_t *) { return 0; }
+WEAK ssize_t readlink(const char *, char *, size_t) { errno = EINVAL; return -1; } /* no symlinks */
 
 } // extern "C"
