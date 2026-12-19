@@ -55,8 +55,8 @@ SWITCH_CFLAGS := -include unistd.h -Wno-error=incompatible-pointer-types -Wno-er
 # LDFLAGS already; given twice, the linker script is an error
 SWITCH2_SPECS := $(if $(findstring switch_shared.specs,$(LDFLAGS)),,-specs=$(DEVKITPRO)/libounce/switch_shared.specs)
 SHARED := -shared $(SWITCH2_SPECS) -Wl,-soname,$(TARGET_NAME)_libretro_$(platform).nro -Wl,-Bsymbolic -Wl,--version-script=link.T -Wl,-z,nodelete
-else ifneq ($(filter ios-arm64 tvos-arm64,$(platform)),)
-# iOS and tvOS (arm64): macOS's build with the device SDK
+else ifneq ($(filter ios9 ios-arm64 tvos-arm64,$(platform)),)
+# iOS and tvOS (arm64), iOS 9 (armv7): macOS's build with the device SDK
 ifeq ($(platform), tvos-arm64)
 TARGET := $(TARGET_NAME)_libretro_tvos.dylib
 IOSSDK ?= $(shell xcodebuild -version -sdk appletvos Path)
@@ -66,8 +66,13 @@ TARGET := $(TARGET_NAME)_libretro_ios.dylib
 IOSSDK ?= $(shell xcodebuild -version -sdk iphoneos Path)
 MINVER := -miphoneos-version-min=11.0
 endif
-CC := cc -arch arm64 -isysroot $(IOSSDK) $(MINVER)
-CXX := c++ -arch arm64 -isysroot $(IOSSDK) $(MINVER)
+IOSARCH := arm64
+ifeq ($(platform), ios9)
+IOSARCH := armv7
+MINVER := -miphoneos-version-min=9.0
+endif
+CC := cc -arch $(IOSARCH) -isysroot $(IOSSDK) $(MINVER)
+CXX := c++ -arch $(IOSARCH) -isysroot $(IOSSDK) $(MINVER)
 SHARED := -dynamiclib
 LIBS += -framework CoreFoundation -framework AudioToolbox
 PLATFORM_DEFINES := -DHAVE_POSIX_MEMALIGN=1 -DIOS
@@ -170,8 +175,21 @@ $(TARGET_NAME)_libretro_$(platform).nro: $(TARGET)
 	$(DEVKITPRO)/tools/bin/elf2nro $< $@
 endif
 
+# The osx-x64 buildbot's Apple clang 12 crashes now and then on a large
+# file (src/dosbox.cpp, segmentation fault): on Apple platforms a file
+# that fails is compiled again at -O1, then -O0
+ifneq ($(filter osx ios9 ios-arm64 tvos-arm64,$(platform)),)
+%.o: %.cpp
+	$(CXX) $(CXXFLAGS) -c -o $@ $< || $(CXX) $(CXXFLAGS) -O1 -c -o $@ $< || $(CXX) $(CXXFLAGS) -O0 -c -o $@ $<
+else
 %.o: %.cpp
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
+endif
+
+ifeq ($(platform), ios9)
+# libco's Thumb-2 switch uses ELF's .type, unknown to Mach-O: its ARM one
+$(CORE_DIR)/libretro/libretro-common/libco/libco.o: CFLAGS += -marm
+endif
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<
