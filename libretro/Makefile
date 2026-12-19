@@ -186,6 +186,11 @@ else
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 endif
 
+ifeq ($(platform), ios9)
+# libco's Thumb-2 switch uses ELF's .type, unknown to Mach-O: its ARM one
+$(CORE_DIR)/libretro/libretro-common/libco/libco.o: CFLAGS += -marm
+endif
+
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
