@@ -1,2 +1,2 @@
 /* MinGW: lowercase header */
-#include <tchar.h>
+#include_next <tchar.h>
