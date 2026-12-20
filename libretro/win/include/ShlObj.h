@@ -1,2 +1,2 @@
 /* MinGW: lowercase header */
-#include <shlobj.h>
+#include_next <shlobj.h>

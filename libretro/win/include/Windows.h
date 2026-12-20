@@ -1,2 +1,2 @@
 /* MinGW: lowercase header */
-#include <windows.h>
+#include_next <windows.h>
