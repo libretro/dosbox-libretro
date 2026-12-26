@@ -87,7 +87,7 @@ The emulated machine's memory is the frontend's system RAM (cheats, RetroAchieve
 
 ## Save states
 
-Save states, and so run-ahead and rewind, hold the whole machine (DOSBox-X's own save state parts, in memory). A state loads into the same version of the core, with the same memory size and machine, while the same program runs as when it was saved; otherwise the frontend shows why it is not loaded. A state is about as large as the emulated memory plus the CPU core's cache (around 40 MB with 16 MB of memory).
+Save states, and so run-ahead and rewind, hold the whole machine (DOSBox-X's own save state parts, in memory). A state loads into the same version of the core, with the same memory size and machine, while the same program runs as when it was saved; otherwise the frontend shows why it is not loaded. One loaded as the content starts (resuming a game) waits for that program: the machine runs on, unseen, for up to 10 seconds. A state is about as large as the emulated memory plus the CPU core's cache (around 40 MB with 16 MB of memory).
 
 Closing the content quits without asking.
 
