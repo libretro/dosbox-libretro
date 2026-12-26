@@ -879,6 +879,18 @@ bool SaveState::loadFromBuffer(const char* data, size_t size, std::string& error
 bool LIBRETRO_SaveState(std::string& out) {
 	return SaveState::instance().saveToBuffer(out);
 }
+/* Whether the state's program is the one running (or the state is no good,
+ * which loading it reports) */
+bool LIBRETRO_StateProgramRuns(const char* data, size_t size) {
+	const char* p = data;
+	const char* end = data + size;
+	std::string field, program;
+	if (size < sizeof(buffer_magic) || memcmp(data, buffer_magic, sizeof(buffer_magic))) return true;
+	p += sizeof(buffer_magic);
+	if (!get_string(p, end, field) || !get_string(p, end, field) ||
+	    !get_string(p, end, field) || !get_string(p, end, program)) return true;
+	return program == RunningProgram;
+}
 bool LIBRETRO_LoadState(const char* data, size_t size, std::string& error) {
 	return SaveState::instance().loadFromBuffer(data, size, error);
 }

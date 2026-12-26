@@ -13,6 +13,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include <chrono>
 #include <cctype>
 #include <cmath>
 #include <cstdarg>
@@ -1350,6 +1351,7 @@ RETRO_API void retro_run(void)
 
 bool LIBRETRO_SaveState(std::string& out);
 bool LIBRETRO_LoadState(const char* data, size_t size, std::string& error);
+bool LIBRETRO_StateProgramRuns(const char* data, size_t size);
 
 static void show_message(const std::string& text)
 {
@@ -1388,10 +1390,13 @@ RETRO_API size_t retro_serialize_size(void)
     return state_size_max;
 }
 
+static bool state_saved;
+
 RETRO_API bool retro_serialize(void *data, size_t size)
 {
     if (!machine_saveable() || !data)
         return false;
+    state_saved = true;
     static std::string state;
     if (!LIBRETRO_SaveState(state)) {
         show_message("Cannot save the state");
@@ -1407,9 +1412,30 @@ RETRO_API bool retro_serialize(void *data, size_t size)
     return true;
 }
 
+/* A state picked as the content starts: its program is not running yet, so
+ * the machine runs on, unseen and unheard, until it is. Not once a state was
+ * saved: rewinding past a program's start must not wait for the last one */
+static void run_until_program(const char *data, size_t size)
+{
+    if (state_saved || frames_run > 300)
+        return;
+    const auto start = std::chrono::steady_clock::now();
+    main_thread = co_active();
+    while (!emu_done && !LIBRETRO_StateProgramRuns(data, size) &&
+           std::chrono::steady_clock::now() - start < std::chrono::seconds(10)) {
+        co_switch(emu_thread);
+        frames_run++;
+        static int16_t audio[2 * 4096];
+        MIXER_LibretroPull(audio, (unsigned)(CORE_RATE / core_fps));
+    }
+}
+
 RETRO_API bool retro_unserialize(const void *data, size_t size)
 {
     if (!machine_saveable() || !data)
+        return false;
+    run_until_program((const char *)data, size);
+    if (!machine_saveable())
         return false;
     std::string error;
     if (!LIBRETRO_LoadState((const char *)data, size, error)) {
