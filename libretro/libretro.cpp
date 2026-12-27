@@ -1348,7 +1348,7 @@ RETRO_API void retro_run(void)
         midi_interface.flush();
 }
 
-bool LIBRETRO_SaveState(std::string& out);
+size_t LIBRETRO_SaveState(char* data, size_t size);
 bool LIBRETRO_LoadState(const char* data, size_t size, std::string& error);
 
 static void show_message(const std::string& text)
@@ -1380,11 +1380,11 @@ RETRO_API size_t retro_serialize_size(void)
 {
     if (!machine_saveable())
         return 0;
-    std::string state;
-    if (!LIBRETRO_SaveState(state))
+    const size_t used = LIBRETRO_SaveState(nullptr, 0);
+    if (!used)
         return 0;
-    if (state.size() + state_size_slack > state_size_max)
-        state_size_max = state.size() + state_size_slack;
+    if (used + state_size_slack > state_size_max)
+        state_size_max = used + state_size_slack;
     return state_size_max;
 }
 
@@ -1392,18 +1392,17 @@ RETRO_API bool retro_serialize(void *data, size_t size)
 {
     if (!machine_saveable() || !data)
         return false;
-    static std::string state;
-    if (!LIBRETRO_SaveState(state)) {
+    const size_t used = LIBRETRO_SaveState((char *)data, size);
+    if (!used) {
         show_message("Cannot save the state");
         return false;
     }
-    if (state.size() > size) {
+    if (used > size) {
         log_printf(RETRO_LOG_ERROR, "[dosbox-x] state of %u bytes, the frontend gave %u\n",
-                   (unsigned)state.size(), (unsigned)size);
+                   (unsigned)used, (unsigned)size);
         return false;
     }
-    memcpy(data, state.data(), state.size());
-    memset((char *)data + state.size(), 0, size - state.size());
+    memset((char *)data + used, 0, size - used);
     return true;
 }
 
