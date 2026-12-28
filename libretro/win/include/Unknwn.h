@@ -1,2 +1,2 @@
 /* MinGW: lowercase header */
-#include <unknwn.h>
+#include_next <unknwn.h>

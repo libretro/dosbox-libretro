@@ -1,2 +1,2 @@
 /* MinGW: lowercase header */
-#include <winsock2.h>
+#include_next <winsock2.h>
