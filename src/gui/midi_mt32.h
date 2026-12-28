@@ -72,6 +72,7 @@ private:
         return 0;
     }
 	bool load_rom_set(std::string romDir, int model) {
+		if (romDir.empty()) return false;
 		if (romDir.back() != '/' && romDir.back() != '\\') {
 			romDir.append("/");
 		}
