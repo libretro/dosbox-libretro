@@ -790,10 +790,37 @@ done:
 
 static const char buffer_magic[8] = {'D','B','X','S','T','A','T','E'};
 
-static void put_string(std::string& out, const std::string& value) {
+/* Writes to a buffer of the caller's; counts on past its end (or without one) */
+class state_ostreambuf : public std::streambuf {
+public:
+	state_ostreambuf(char* data, size_t capacity) : data(data), capacity(data ? capacity : 0) {}
+	size_t size() const { return used; }
+	void put_at(size_t offset, const void* value, size_t n) {
+		if (offset + n <= capacity) memcpy(data + offset, value, n);
+	}
+protected:
+	std::streamsize xsputn(const char* s, std::streamsize n) override {
+		put_at(used, s, (size_t)n);
+		used += (size_t)n;
+		return n;
+	}
+	int_type overflow(int_type c) override {
+		if (!traits_type::eq_int_type(c, traits_type::eof())) {
+			const char ch = traits_type::to_char_type(c);
+			xsputn(&ch, 1);
+		}
+		return traits_type::not_eof(c);
+	}
+private:
+	char* data;
+	size_t capacity;
+	size_t used = 0;
+};
+
+static void put_string(std::streambuf& out, const std::string& value) {
 	const uint32_t n = (uint32_t)value.size();
-	out.append(reinterpret_cast<const char*>(&n), sizeof(n));
-	out.append(value);
+	out.sputn(reinterpret_cast<const char*>(&n), sizeof(n));
+	out.sputn(value.data(), (std::streamsize)value.size());
 }
 
 static bool get_string(const char*& p, const char* end, std::string& value) {
@@ -805,21 +832,26 @@ static bool get_string(const char*& p, const char* end, std::string& value) {
 	return true;
 }
 
-bool SaveState::saveToBuffer(std::string& out) {
-	out.assign(buffer_magic, sizeof(buffer_magic));
+size_t SaveState::saveToBuffer(char* data, size_t size) {
+	state_ostreambuf out(data, size);
+	out.sputn(buffer_magic, sizeof(buffer_magic));
 	put_string(out, std::string("DOSBox-X ") + VERSION + " " + UPDATED_STR);
 	put_string(out, std::to_string(MEM_TotalPages()));
 	put_string(out, getType());
 	put_string(out, RunningProgram);
 	for (CompEntry::iterator i = components.begin(); i != components.end(); ++i) {
-		std::ostringstream ss(std::ios::binary);
-		i->second.comp.getBytes(ss);
-		if (!ss) return false;
 		put_string(out, i->first);
-		put_string(out, ss.str());
+		const size_t start = out.size();
+		uint32_t n = 0;
+		out.sputn(reinterpret_cast<const char*>(&n), sizeof(n));
+		std::ostream ss(&out);
+		i->second.comp.getBytes(ss);
+		if (!ss) return 0;
+		n = (uint32_t)(out.size() - start - sizeof(n));
+		out.put_at(start, &n, sizeof(n));
 	}
 	put_string(out, std::string());
-	return true;
+	return out.size();
 }
 
 bool SaveState::loadFromBuffer(const char* data, size_t size, std::string& error) const {
@@ -876,8 +908,8 @@ bool SaveState::loadFromBuffer(const char* data, size_t size, std::string& error
 }
 
 /* For the libretro core, which has no dosbox.h */
-bool LIBRETRO_SaveState(std::string& out) {
-	return SaveState::instance().saveToBuffer(out);
+size_t LIBRETRO_SaveState(char* data, size_t size) {
+	return SaveState::instance().saveToBuffer(data, size);
 }
 bool LIBRETRO_LoadState(const char* data, size_t size, std::string& error) {
 	return SaveState::instance().loadFromBuffer(data, size, error);
