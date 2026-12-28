@@ -372,7 +372,7 @@ public:
 
     /* The state in memory (for the libretro core): the components without
      * the slot file's ZIP, its remark or its flagged files */
-    bool saveToBuffer(std::string& out);
+    size_t saveToBuffer(char* data, size_t size); // the state's size, 0 if it failed
     bool loadFromBuffer(const char* data, size_t size, std::string& error) const;
 
     //initialization: register relevant components on program startup

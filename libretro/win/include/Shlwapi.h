@@ -1,2 +1,2 @@
 /* MinGW: lowercase header */
-#include <shlwapi.h>
+#include_next <shlwapi.h>

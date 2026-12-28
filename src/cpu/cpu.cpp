@@ -2567,6 +2567,7 @@ void CPU_Snap_Back_Restore() {
 
 void CPU_Snap_Back_Forget() {
 	SETFLAGBIT(IF,false);	/* forcibly clear interrupt flag */
+	CPU_SetCPL(0);		/* real mode is ring 0, the interrupted program may have been in ring 3 */
 
 	cpu.code.big = false;   /* force back to 16-bit */
 	cpu.stack.big = false;

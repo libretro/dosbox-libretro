@@ -1,2 +1,2 @@
 /* MinGW: lowercase header */
-#include <commdlg.h>
+#include_next <commdlg.h>

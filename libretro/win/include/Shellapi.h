@@ -1,2 +1,2 @@
 /* MinGW: lowercase header */
-#include <shellapi.h>
+#include_next <shellapi.h>
