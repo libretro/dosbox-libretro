@@ -36,7 +36,7 @@
 #include <SDL.h>
 
 /* SDL 1.2.4 defines this, but better safe than sorry. */
-#if (!defined(__inline__))
+#if (!defined(__inline__) && !defined(__GNUC__))
 #  define __inline__
 #endif
 
